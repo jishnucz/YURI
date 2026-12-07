@@ -1,0 +1,145 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from datetime import datetime, timezone
+import unittest
+from unittest import mock
+
+from yuri.ai.ollama import OllamaError
+from yuri.ai.reply import ReplyControl
+from yuri.assistant import Assistant
+from yuri.config import Settings
+from yuri.memory.store import MemoryStore
+
+
+class FakeOllamaClient:
+    def __init__(self, chunks: list[str]) -> None:
+        self.chunks = chunks
+        self.last_messages: list[dict[str, str]] | None = None
+
+    def stream_chat(self, messages: list[dict[str, str]]):
+        self.last_messages = messages
+        yield from self.chunks
+
+
+class AssistantTests(unittest.TestCase):
+    @mock.patch("yuri.assistant.HermesClient")
+    def test_hermes_handles_chat_and_yuri_keeps_builtin_commands(self, hermes: mock.Mock) -> None:
+        with TemporaryDirectory() as directory:
+            settings = Settings(database_path=Path(directory) / "yuri.sqlite3")
+            settings.set_hermes_enabled(True)
+            store = MemoryStore(settings.database_path)
+            conversation = store.create_conversation()
+            local_client = mock.Mock()
+            hermes.return_value.model = "hermes-agent"
+            hermes.return_value.stream_chat.return_value = iter(["Project name", " is YURI."])
+            assistant = Assistant(settings, store, local_client)
+
+            self.assertEqual("".join(assistant.stream_reply(conversation, "Read pyproject.toml")),
+                             "Project name is YURI.")
+            self.assertEqual(assistant.last_model, "hermes-agent")
+            messages = hermes.return_value.stream_chat.call_args.args[0]
+            self.assertIn("Use your file tools", messages[0]["content"])
+            self.assertEqual(messages[-1], {"role": "user", "content": "Read pyproject.toml"})
+            self.assertEqual(store.recent_messages(conversation, 2)[-1].content, "Project name is YURI.")
+
+            self.assertIn("Added to your tasks", "".join(assistant.stream_reply(conversation, "add task Review code")))
+            hermes.return_value.stream_chat.assert_called_once()
+            local_client.stream_chat.assert_not_called()
+            settings.set_hermes_enabled(False)
+            self.assertFalse(Assistant(settings, store, local_client).use_hermes)
+
+    @mock.patch("yuri.assistant.HermesClient")
+    def test_unavailable_hermes_falls_back_to_local_without_saved_memories(self, hermes):
+        with TemporaryDirectory() as directory:
+            settings = Settings(database_path=Path(directory) / "yuri.sqlite3")
+            store = MemoryStore(settings.database_path)
+            store.remember("A private memory")
+            conversation = store.create_conversation()
+            settings.set_hermes_enabled(True)
+            client = FakeOllamaClient(["Local answer"])
+            hermes.return_value.stream_chat.side_effect = OllamaError("Install Hermes Agent for Windows")
+            activity = mock.Mock()
+            assistant = Assistant(settings, store, client)
+            result = list(assistant.stream_reply(
+                conversation, "A question", include_memories=False, control=ReplyControl(activity=activity)))
+            self.assertEqual(result, ["Local answer"])
+            self.assertIn("Trying local Ollama", activity.call_args.args[0])
+            self.assertNotIn("project files", client.last_messages[0]["content"])
+            self.assertNotIn("A private memory", client.last_messages[0]["content"])
+
+    def test_streams_and_persists_conversation_with_context(self) -> None:
+        with TemporaryDirectory() as directory:
+            store = MemoryStore(Path(directory) / "yuri.sqlite3")
+            conversation_id = store.create_conversation()
+            store.add_message(conversation_id, "user", "Earlier question")
+            store.add_message(conversation_id, "assistant", "Earlier answer")
+            store.remember("Prefers concise answers")
+            client = FakeOllamaClient(["Hello", " there."])
+            settings = Settings(
+                database_path=Path(directory) / "yuri.sqlite3",
+                context_messages=2,
+            )
+            assistant = Assistant(settings, store, client)
+
+            self.assertEqual(
+                list(assistant.stream_reply(conversation_id, "Say hello")),
+                ["Hello", " there."],
+            )
+            self.assertEqual(
+                [(item.role, item.content) for item in store.recent_messages(conversation_id, 4)],
+                [
+                    ("user", "Earlier question"),
+                    ("assistant", "Earlier answer"),
+                    ("user", "Say hello"),
+                    ("assistant", "Hello there."),
+                ],
+            )
+            self.assertIsNotNone(client.last_messages)
+            assert client.last_messages is not None
+            self.assertEqual(
+                [item["content"] for item in client.last_messages[1:]],
+                ["Earlier question", "Earlier answer", "Say hello"],
+            )
+            assert client.last_messages is not None
+            self.assertIn("Prefers concise answers", client.last_messages[0]["content"])
+
+    def test_rejects_empty_prompt_without_saving_message(self) -> None:
+        with TemporaryDirectory() as directory:
+            store = MemoryStore(Path(directory) / "yuri.sqlite3")
+            conversation_id = store.create_conversation()
+            assistant = Assistant(
+                Settings(database_path=Path(directory) / "yuri.sqlite3"),
+                store,
+                FakeOllamaClient([]),
+            )
+
+            with self.assertRaises(ValueError):
+                list(assistant.stream_reply(conversation_id, "   "))
+            self.assertEqual(store.recent_messages(conversation_id, 10), [])
+
+    def test_task_questions_receive_only_saved_local_work_context(self) -> None:
+        with TemporaryDirectory() as directory:
+            store = MemoryStore(Path(directory) / "yuri.sqlite3")
+            store.create_task("Prepare slides", "2026-04-15")
+            store.create_reminder(
+                "Call Alex", datetime(2026, 4, 15, 12, tzinfo=timezone.utc)
+            )
+            client = FakeOllamaClient(["You have two items."])
+            assistant = Assistant(
+                Settings(database_path=Path(directory) / "yuri.sqlite3"),
+                store,
+                client,
+            )
+            conversation_id = store.create_conversation()
+
+            list(assistant.stream_reply(conversation_id, "What tasks do I have?"))
+
+            assert client.last_messages is not None
+            system_prompt = client.last_messages[0]["content"]
+            self.assertIn("Prepare slides", system_prompt)
+            self.assertIn("Call Alex", system_prompt)
+            self.assertIn("do not invent items", system_prompt)
+
+
+if __name__ == "__main__":
+    unittest.main()

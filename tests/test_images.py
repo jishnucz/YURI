@@ -1,0 +1,85 @@
+import base64
+import io
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest import mock
+from urllib.error import HTTPError, URLError
+
+from PIL import Image
+
+from yuri.ai.images import ImageGenerationError, generate_image, list_generated_images, save_generated_image
+from yuri.config import Settings
+
+
+def png_bytes():
+    buffer = io.BytesIO()
+    Image.new("RGB", (12, 12), "navy").save(buffer, "PNG")
+    return buffer.getvalue()
+
+
+class ImageGenerationTests(unittest.TestCase):
+    @mock.patch("yuri.ai.images.build_opener")
+    @mock.patch("yuri.ai.images.image_key", return_value="")
+    def test_missing_key_does_not_make_a_request(self, _key, opener):
+        with self.assertRaisesRegex(ImageGenerationError, "OPENAI_API_KEY"):
+            generate_image("An image", "gpt-image-2.6-sunburst", "1024x1024")
+        opener.assert_not_called()
+
+    @mock.patch("yuri.ai.images.build_opener")
+    @mock.patch("yuri.ai.images.image_key", return_value="test-secret")
+    def test_official_endpoint_returns_a_png_and_sends_only_image_fields(self, _key, opener):
+        png = png_bytes()
+        response = opener.return_value.open.return_value.__enter__.return_value
+        response.read.return_value = json.dumps({"data": [{"b64_json": base64.b64encode(png).decode()}]}).encode()
+
+        result = generate_image(" An image ", "gpt-image-2.6-sunburst", "1024x1024")
+        request = opener.return_value.open.call_args.args[0]
+        self.assertEqual(result, png)
+        self.assertEqual(request.full_url, "https://api.openai.com/v1/images/generations")
+        self.assertEqual(request.get_header("Authorization"), "Bearer test-secret")
+        self.assertEqual(json.loads(request.data), {
+            "prompt": "An image", "model": "gpt-image-2.6-sunburst", "size": "1024x1024",
+            "quality": "medium", "n": 1, "output_format": "png",
+        })
+
+    @mock.patch("yuri.ai.images.build_opener")
+    @mock.patch("yuri.ai.images.image_key", return_value="test-secret")
+    def test_api_and_connection_errors_produce_no_image_and_hide_response_details(self, _key, opener):
+        connection = opener.return_value
+        for code, error, expected in [
+            (401, "invalid_api_key", "rejected"),
+            (429, "insufficient_quota", "credit"),
+            (403, "access_denied", "verification"),
+        ]:
+            with self.subTest(code=code):
+                body = json.dumps({"error": {"code": error, "message": "test-secret"}}).encode()
+                connection.open.side_effect = HTTPError("https://api.openai.com/", code, "", {}, io.BytesIO(body))
+                with self.assertRaisesRegex(ImageGenerationError, expected) as caught:
+                    generate_image("A prompt", "gpt-image-2", "1024x1024")
+                self.assertNotIn("test-secret", str(caught.exception))
+        connection.open.side_effect = URLError("offline")
+        with self.assertRaisesRegex(ImageGenerationError, "internet connection"):
+            generate_image("A prompt", "gpt-image-2", "1024x1024")
+        connection.open.side_effect = None
+        response = connection.open.return_value.__enter__.return_value
+        response.read.return_value = b'{"data":[{"b64_json":"ZmFrZQ=="}]}'
+        with self.assertRaisesRegex(ImageGenerationError, "valid PNG"):
+            generate_image("A prompt", "gpt-image-2", "1024x1024")
+
+    def test_gallery_saves_unique_files_and_reopens_from_configured_folder(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            settings = Settings(database_path=root / "state.db", image_directory=root / "Default")
+            self.assertEqual(settings.image_gallery(), root / "Default")
+            settings.set_image_gallery(root / "Artwork")
+            target = settings.image_gallery()
+            png = png_bytes()
+            first = save_generated_image(target, png)
+            second = save_generated_image(target, png)
+            (target / "unrelated.png").write_bytes(png)
+            self.assertEqual(target, root / "Artwork")
+            self.assertNotEqual(first, second)
+            self.assertEqual(set(list_generated_images(target)), {first, second})
+            self.assertEqual(first.read_bytes(), png)
