@@ -57,6 +57,7 @@ class HermesClient:
         self._profile_lock = None
         self._base_url = ""
         self._api_key = ""
+        self._runs_ready = False
         self._atexit_registered = False
 
     @staticmethod
@@ -121,16 +122,32 @@ class HermesClient:
         self._launcher()
         self._check_model()
 
+    def _check_runs_api(self) -> None:
+        try:
+            capabilities = self._api("/capabilities")
+        except HTTPError as exc:
+            exc.close()
+            if exc.code == 404:
+                raise OllamaError("Update Hermes Agent for Windows. YURI requires the Runs API.") from exc
+            raise
+        features = capabilities.get("features")
+        if not isinstance(features, dict) or not all(
+            features.get(name) is True for name in ("run_submission", "run_status", "run_stop")
+        ):
+            raise OllamaError("Update Hermes Agent for Windows. YURI needs run status and cancellation support.")
+        self._runs_ready = True
+
     def _ensure_running(self, control: ReplyControl) -> None:
         control.check()
         if self._closed.is_set():
             raise OllamaError("YURI's Hermes gateway has been closed.")
         launcher = self._launcher()
         self._check_model()
-        if self.is_running():
+        if self._runs_ready and self.is_running():
             return
         control.status("Hermes · starting the local gateway · first launch may take a few minutes")
-        self._stop_gateway()
+        if not self._stop_gateway():
+            raise OllamaError("The previous YURI gateway is still running. Check the Hermes gateway log.")
         with self._launch_lock:
             control.check()
             if self._closed.is_set():
@@ -141,14 +158,7 @@ class HermesClient:
         while not self._closed.is_set() and time.monotonic() < deadline:
             control.check()
             if self.is_running():
-                try:
-                    self._api("/runs")
-                except HTTPError as exc:
-                    if exc.code == 405:  # /runs accepts POST only.
-                        return
-                    if exc.code == 404:
-                        raise OllamaError("Update Hermes Agent for Windows. YURI requires the Runs API.") from exc
-                    raise OllamaError(f"The Hermes Runs API is unavailable (HTTP {exc.code}).") from exc
+                self._check_runs_api()
                 return
             if process is None or process.poll() is not None:
                 raise OllamaError(f"Hermes stopped during startup. See {self.data_dir / 'gateway.log'}.")
@@ -225,8 +235,9 @@ class HermesClient:
         env["HERMES_KANBAN_DISPATCH_IN_GATEWAY"] = "0"
         return env
 
-    def _stop_gateway(self, *, graceful: bool = False) -> None:
+    def _stop_gateway(self, *, graceful: bool = False) -> bool:
         with self._launch_lock:
+            self._runs_ready = False
             if graceful and self.is_running():
                 process = self._process
                 try:
@@ -260,30 +271,37 @@ class HermesClient:
             if broker is not None:
                 broker.shutdown()
                 broker.server_close()
+            if process is not None and process.poll() is None:
+                self._process = process
+                return False
             if self._profile_lock is not None:
                 self._profile_lock.close()
                 self._profile_lock = None
+            return True
 
     def close(self) -> None:
         self._closed.set()
         if self.tools.control is not None:
             self.tools.control.cancel()
-        self._stop_gateway(graceful=True)
-        if self._atexit_registered:
+        stopped = self._stop_gateway(graceful=True)
+        if stopped and self._atexit_registered:
             atexit.unregister(self.close)
             self._atexit_registered = False
 
-    def _stop_run(self, path: str) -> None:
+    def _stop_run(self, path: str) -> str:
         try:
             self._api(path + "/stop", {})
             deadline = time.monotonic() + 4
             while time.monotonic() < deadline:
-                if self._api(path).get("status") in _TERMINAL:
-                    return
+                status = self._api(path).get("status")
+                if status in _TERMINAL:
+                    return f"Hermes · run ended ({status})"
                 time.sleep(0.25)
         except (OSError, ValueError):
             pass
-        self._stop_gateway()
+        if self._stop_gateway():
+            return "Hermes · stopped the YURI gateway"
+        return "Hermes · could not confirm the gateway stopped"
 
     def stream_chat(self, messages: Sequence[dict[str, str]], control: ReplyControl | None = None) -> Iterator[str]:
         control = control or ReplyControl()
@@ -293,6 +311,7 @@ class HermesClient:
             try:
                 self.tools.control = control
                 self._ensure_running(control)
+                control.check()
                 control.status("Hermes · connected · working")
                 run = self._api("/runs", {
                     "model": self.model, "input": messages[-1]["content"],
@@ -323,7 +342,7 @@ class HermesClient:
                             return
                         raise OllamaError(f"Hermes ended the task ({status}). Check Ollama and the Hermes gateway log.")
                     control.cancelled.wait(0.6)
-                raise OllamaError("Hermes timed out. The gateway was asked to stop the task.")
+                raise OllamaError("Hermes timed out. Check Ollama and the Hermes gateway log before retrying.")
             except HTTPError as exc:
                 raise OllamaError(f"The local Hermes gateway refused the request (HTTP {exc.code}).") from exc
             except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -332,6 +351,8 @@ class HermesClient:
                 self.tools.control = None
                 if not finished:
                     if run_path:
-                        self._stop_run(run_path)
+                        control.hermes_stop = self._stop_run(run_path)
                     else:
-                        self._stop_gateway()
+                        stopped = self._stop_gateway()
+                        control.hermes_stop = ("Hermes · gateway stopped" if stopped else
+                                               "Hermes · could not confirm the gateway stopped")

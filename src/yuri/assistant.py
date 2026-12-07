@@ -78,8 +78,8 @@ class Assistant:
         if self._cloud is None:
             try:
                 api = ApiClient.load()
-            except (GoogleIntegrationError, ValueError, KeyError) as exc:
-                logging.warning("Saved AI API settings unusable: %s", exc)
+            except (GoogleIntegrationError, ValueError, KeyError):
+                logging.warning("Saved AI API settings could not be loaded.")
                 api = None
             if api is not None:
                 self._cloud = api
@@ -106,7 +106,7 @@ class Assistant:
 
     def stream_reply(
         self, conversation_id: int, user_text: str, *, control: ReplyControl | None = None,
-        include_memories: bool = True,
+        include_memories: bool = True, local_only: bool = False,
     ) -> Iterator[str]:
         control = control or ReplyControl()
         control.check()
@@ -117,6 +117,7 @@ class Assistant:
         skill_reply = run_skill(prompt, self.store)
         if skill_reply is not None:
             self.last_model = "YURI built-in commands"
+            control.source = self.last_model
             self.store.add_message(conversation_id, "user", prompt)
             self.store.add_message(conversation_id, "assistant", skill_reply)
             yield skill_reply
@@ -175,11 +176,17 @@ class Assistant:
 
         self.store.add_message(conversation_id, "user", prompt)
         response_parts: list[str] = []
-        clients = [self.hermes, self.client] if use_hermes else self.active_clients()
+        if use_hermes:
+            clients = [self.hermes, self.client]
+        elif local_only:
+            clients = [self.client]
+        else:
+            clients = self.active_clients()
         for index, client in enumerate(clients):
             control.check()
             try:
                 if client is self.hermes:
+                    control.source = f"Hermes · local Ollama · {self.settings.hermes_model}"
                     messages[0]["content"] = system_prompt + (
                         " Use your file tools when explicitly asked about project files. "
                         "Request edits only when the user asks. The edit tool opens a YURI review dialog "
@@ -192,11 +199,22 @@ class Assistant:
                         " You cannot browse, read files, or control the computer yourself. "
                         "Those actions only happen through built-in commands the user says directly."
                     )
-                    if index == 0:
-                        destination = "online" if client is not self.client else "local"
-                        control.status(f"Waiting for {client.model} · {destination}" if hasattr(client, "model")
-                                       else "Waiting for a local reply")
-                    chunks = client.stream_chat(messages)
+                    if isinstance(client, ApiClient):
+                        def online_model(model: str) -> None:
+                            control.check()
+                            prefix = "Trying provider backup" if control.source else "Waiting for"
+                            control.source = f"{client.provider_name} · online · {model}"
+                            control.status(f"{prefix} {control.source}")
+
+                        chunks = client.stream_chat(messages, on_model=online_model)
+                    else:
+                        destination = "Local Ollama" if client is self.client else "Ollama Cloud · online"
+                        control.source = f"{destination} · {getattr(client, 'model', 'default model')}"
+                        control.status(f"{'Falling back to' if index else 'Waiting for'} {control.source}")
+                        if client is self.client and isinstance(client, OllamaClient):
+                            chunks = client.stream_local_chat(messages, before_send=control.check)
+                        else:
+                            chunks = client.stream_chat(messages)
                 try:
                     for chunk in chunks:
                         control.check()
@@ -219,6 +237,7 @@ class Assistant:
                 self.cloud_error = str(exc)
                 paid = any(code in str(exc) for code in ("402", "credits", "quota"))
                 self._cloud_retry_at = float("inf") if paid else time.monotonic() + 600
+                control.activity(f"Cloud reply unavailable. Trying local Ollama. {exc}")
                 continue
             if index == 0 and len(clients) > 1 and not use_hermes:
                 self.cloud_error = None

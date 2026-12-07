@@ -6,6 +6,7 @@ import base64
 import io
 import json
 import os
+import re
 from datetime import datetime
 from http.client import HTTPException
 from pathlib import Path
@@ -21,6 +22,7 @@ _SERVICE = "YURI OpenAI Images"
 _ACCOUNT = "api-key"
 _MAX_RESPONSE = 44 * 1024 * 1024
 IMAGE_MODELS = ("gpt-image-2.6-sunburst", "gpt-image-2.6-flare", "gpt-image-2")
+IMAGE_SIZES = {"Square": "1024x1024", "Landscape": "1536x1024", "Portrait": "1024x1536"}
 
 
 class ImageGenerationError(RuntimeError):
@@ -64,6 +66,10 @@ def generate_image(prompt: str, model: str, size: str, timeout: int = 180) -> by
         raise ImageGenerationError("Describe the image you want to generate.")
     if len(prompt) > 32_000:
         raise ImageGenerationError("Shorten the prompt to 32,000 characters or fewer.")
+    if model != "chatgpt-image-latest" and not re.fullmatch(r"gpt-image-[A-Za-z0-9][A-Za-z0-9._-]{0,78}", model):
+        raise ImageGenerationError("Choose a GPT Image model. Check YURI_IMAGE_MODEL if you set a custom ID.")
+    if size not in IMAGE_SIZES.values():
+        raise ImageGenerationError("Choose Square, Landscape or Portrait.")
     key = image_key()
     if not key:
         raise ImageGenerationError("Save an OpenAI API key or set OPENAI_API_KEY to generate an image.")
@@ -82,11 +88,15 @@ def generate_image(prompt: str, model: str, size: str, timeout: int = 180) -> by
         try:
             detail = json.loads(exc.read(8192)).get("error", {})
             code = detail.get("code") if isinstance(detail, dict) else None
+            if not isinstance(code, str):
+                code = None
         except (OSError, ValueError, AttributeError, HTTPException):
             code = None
         finally:
             exc.close()
-        if code in {"insufficient_quota", "billing_hard_limit_reached"}:
+        if code in {"model_not_found", "unsupported_model"}:
+            error = "This image model is unavailable to the OpenAI project. Choose another model."
+        elif code in {"insufficient_quota", "billing_hard_limit_reached"}:
             error = "OpenAI API credit or spend limit reached. Check billing and project limits."
         elif code in {"content_policy_violation", "moderation_blocked", "safety_violations"}:
             error = "OpenAI declined this prompt. Revise the description and try again."
@@ -116,17 +126,30 @@ def generate_image(prompt: str, model: str, size: str, timeout: int = 180) -> by
 
 def save_generated_image(directory: Path, image: bytes) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
-    name = f"yuri-{datetime.now():%Y%m%d-%H%M%S}-{uuid4().hex[:12]}.png"
-    path = directory / name
-    with NamedTemporaryFile(dir=directory, prefix=".yuri-image-", delete=False) as file:
-        temporary = Path(file.name)
-        try:
+    temporary = None
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    try:
+        with NamedTemporaryFile(dir=directory, prefix=".yuri-image-", delete=False) as file:
+            temporary = Path(file.name)
             file.write(image)
-            file.close()
-            temporary.replace(path)
-        finally:
+            file.flush()
+            os.fsync(file.fileno())
+        for _ in range(5):
+            path = directory / f"yuri-{stamp}-{uuid4().hex[:12]}.png"
+            try:
+                # Windows rename refuses to replace an existing name. Link has
+                # the same no-overwrite behavior on POSIX.
+                if os.name == "nt":
+                    temporary.rename(path)
+                else:
+                    os.link(temporary, path)
+            except FileExistsError:
+                continue
+            return path
+        raise FileExistsError("Could not reserve a unique gallery filename.")
+    finally:
+        if temporary is not None:
             temporary.unlink(missing_ok=True)
-    return path
 
 
 def list_generated_images(directory: Path) -> list[Path]:

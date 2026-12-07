@@ -86,11 +86,71 @@ class ProjectToolTests(unittest.TestCase):
             tools = json.load(response)["result"]["tools"]
         self.assertEqual({tool["name"] for tool in tools}, {"list_files", "read_file", "edit_file"})
 
+        activity = mock.Mock()
+        self.tools.control = ReplyControl(activity=activity)
+        payload = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+            "name": "read_file", "arguments": {"path": "missing.txt"},
+        }}).encode()
+        with urlopen(Request(url, payload, {"Authorization": f"Bearer {server.token}"}), timeout=2) as response:
+            self.assertTrue(json.load(response)["result"]["isError"])
+        self.assertTrue(self.tools.control.project_used.is_set())
+        self.assertIn("could not finish", activity.call_args.args[0])
+
 
 class HermesClientTests(unittest.TestCase):
+    messages = [{"role": "system", "content": "Instructions"}, {"role": "user", "content": "A question"}]
+
+    def setUp(self):
+        directory = self.enterContext(TemporaryDirectory())
+        self.client = HermesClient("http://127.0.0.1:11434", "local-model", 30, Path(directory), None)
+
+    def test_missing_installation_reports_setup_before_attempting_to_launch(self):
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(self.client.data_dir)}), mock.patch.object(
+            self.client, "_start",
+        ) as launch:
+            with self.assertRaisesRegex(OllamaError, "Install Hermes Agent for Windows"):
+                list(self.client.stream_chat(self.messages))
+        launch.assert_not_called()
+
+    def test_gateway_exit_during_startup_reports_the_log_without_submitting_a_run(self):
+        process = mock.Mock()
+        process.poll.return_value = 1
+
+        def start(_launcher):
+            self.client._process = process
+
+        with mock.patch.multiple(self.client, _launcher=mock.DEFAULT, _check_model=mock.DEFAULT), mock.patch.object(
+            self.client, "_start", side_effect=start,
+        ), mock.patch.object(self.client, "_api") as api:
+            with self.assertRaisesRegex(OllamaError, "stopped during startup.*gateway.log"):
+                list(self.client.stream_chat(self.messages))
+        api.assert_not_called()
+        self.assertIsNone(self.client._process)
+
+    def test_gateway_requires_documented_run_status_and_stop_capabilities(self):
+        with mock.patch.object(self.client, "_api") as api:
+            api.return_value = {"features": {"run_submission": True, "run_status": True}}
+            with self.assertRaisesRegex(OllamaError, "cancellation support"):
+                self.client._check_runs_api()
+            self.assertFalse(self.client._runs_ready)
+            api.return_value["features"]["run_stop"] = True
+            self.client._check_runs_api()
+        self.assertTrue(self.client._runs_ready)
+
+    def test_timeout_requests_stop_and_reports_if_gateway_cannot_be_stopped(self):
+        self.client.timeout_seconds = 0
+        control = ReplyControl()
+        with mock.patch.object(self.client, "_ensure_running"), mock.patch.object(
+            self.client, "_api", side_effect=[{"run_id": "run_123"}, OSError()],
+        ) as api, mock.patch.object(self.client, "_stop_gateway", return_value=False):
+            with self.assertRaisesRegex(OllamaError, "Hermes timed out"):
+                list(self.client.stream_chat(self.messages, control))
+        self.assertEqual([call.args[0] for call in api.call_args_list], ["/runs", "/runs/run_123/stop"])
+        self.assertIn("could not confirm", control.hermes_stop)
+        self.assertIsNone(self.client.tools.control)
+
     def test_cancel_stops_the_server_side_run_and_revokes_project_tools(self):
-        client = HermesClient("http://127.0.0.1:11434", "local-model", 30, Path("test"), Path.cwd())
-        messages = [{"role": "system", "content": "Instructions"}, {"role": "user", "content": "A question"}]
+        client = self.client
         control = ReplyControl()
         requests = []
 
@@ -105,9 +165,10 @@ class HermesClientTests(unittest.TestCase):
 
         with mock.patch.object(client, "_ensure_running"), mock.patch.object(client, "_api", side_effect=api):
             with self.assertRaises(ReplyCancelled):
-                list(client.stream_chat(messages, control))
+                list(client.stream_chat(self.messages, control))
         self.assertEqual(requests, ["/runs", "/runs/run_123/stop", "/runs/run_123"])
         self.assertIsNone(client.tools.control)
+        self.assertIn("run ended (cancelled)", control.hermes_stop)
 
     def test_requires_local_model_with_tools_and_context(self):
         client = HermesClient("http://127.0.0.1:11434", "local-model", 30, Path("test"), Path.cwd())

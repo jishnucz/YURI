@@ -41,6 +41,16 @@ class ApiClientTests(unittest.TestCase):
             list(ApiClient("https://api.example/v1", "bad", "m").stream_chat([]))
 
     @mock.patch("yuri.ai.api.urlopen")
+    def test_provider_errors_do_not_echo_request_details_and_malformed_chunks_fail(self, urlopen):
+        client = ApiClient("https://api.example/v1", "test", "model")
+        for payload in (b'{"error":{"message":"private prompt"}}', b'{"choices":{}}'):
+            with self.subTest(payload=payload):
+                urlopen.return_value = FakeResponse(b"data: " + payload + b"\n")
+                with self.assertRaises(OllamaError) as failure:
+                    list(client.stream_chat([]))
+                self.assertNotIn("private prompt", str(failure.exception))
+
+    @mock.patch("yuri.ai.api.urlopen")
     def test_busy_or_retired_model_falls_back_to_the_backup(self, urlopen: mock.Mock) -> None:
         urlopen.side_effect = [
             HTTPError("u", 503, "Busy", {}, io.BytesIO(b"{}")),

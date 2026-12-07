@@ -36,7 +36,10 @@ Desktop logs are under `%LOCALAPPDATA%\Yuri\yuri.log`.
   **New conversation** (Ctrl+N) starts with fresh conversation context.
   **Include saved memories** controls which turns add explicit memory notes to
   the model context. Within a turn the model still sees recent messages in the
-  selected conversation. **Cancel reply** or Esc stops the active reply.
+  selected conversation. **Local only** skips cloud model routing for typed and
+  spoken turns in the desktop session. Chat shows the backend and model that
+  answered, including provider fallback. **Cancel reply** or Esc stops the reply
+  in YURI. Ollama and cloud requests may take longer to finish at the provider.
 - **Today** shows local task and reminder counts, the briefing, weather and,
   when connected, meetings, deliveries and unread mail. **Tasks** adds and
   completes tasks and reminders. Dates use the computer's local time.
@@ -145,7 +148,10 @@ Built-in commands still run directly in YURI. If Hermes fails before responding
 or using project tools, YURI tries local Ollama and shows the reason in Chat.
 If a project task is already underway, YURI reports the failure so you can
 review its activity before retrying. Use **Cancel reply** or Esc to request a
-server-side stop. Closing YURI stops the gateway instance it launched.
+server-side stop. Chat shows that the request is pending until Hermes reports
+its final run state or YURI checks that its own gateway process has stopped.
+If YURI cannot confirm shutdown, it reports that explicitly. Closing YURI
+cleans up the gateway process it launched.
 Startup and connection diagnostics are in the managed Hermes folder's
 `gateway.log`, normally `%LOCALAPPDATA%\Yuri\yuri.hermes\gateway.log`.
 
@@ -162,13 +168,16 @@ and organization verification.
 Enter a prompt, choose a model and aspect ratio, and select **Generate with
 OpenAI**. YURI sends the image prompt and generation settings to OpenAI.
 Generation requires internet access and may incur API charges. The default is
-`gpt-image-2.6-sunburst`. Set `YURI_IMAGE_MODEL` for a different default.
+`gpt-image-2.6-sunburst`. Set `YURI_IMAGE_MODEL` for a different OpenAI GPT
+Image model. Actual model availability depends on your API project.
 
 The returned PNG appears as a preview. **Save to gallery** writes a copy to
 the current gallery folder. By default that is the **Images** folder next to
 the database. Set `YURI_IMAGE_DIR` for another default or use the gallery's
 **Folder…** button to remember a folder. Select a saved item to preview it
-again. The gallery works offline.
+again. Saves run in the background and preserve existing files if names
+collide. The preview stays available to retry after a folder or write error.
+The gallery works offline.
 
 [OpenAI image generation guide](https://developers.openai.com/api/docs/guides/image-generation) · [Images API reference](https://developers.openai.com/api/reference/resources/images/methods/generate)
 
@@ -177,8 +186,13 @@ again. The gallery works offline.
 To use a separate chat API, choose a provider and save a key under
 **Connections**. YURI stores it in Windows Credential Manager. While online,
 the provider receives the current conversation context and any included saved
-memories. Local Ollama is the fallback. **Remove key** clears the saved chat
-API setting.
+memories. Questions about local tasks or reminders can include those records too.
+Local Ollama is the fallback. **Local only** affects the current desktop session's
+model routing. It leaves chat history on disk. If you turn it off, earlier messages
+in the same thread can be included in a later cloud turn. Start a new conversation
+before switching a private thread to cloud. Built-in actions that explicitly use
+the web, Images, and connected mail and calendar services use separate controls.
+**Remove key** clears the saved chat API setting.
 
 Ollama cloud routing is off by default. Set `YURI_CLOUD_MODEL` to a specific
 cloud model or `auto` to use the first installed Ollama cloud model when
@@ -188,7 +202,9 @@ online. Set it to `off` to turn off Ollama cloud routing.
 
 Set these up in **Connections**. YURI reads event details and mail headers.
 It requests only read-only OAuth scopes and opens Gmail IMAP mailboxes
-read-only. It never fetches email bodies.
+read-only. Unread alerts fetch headers. The Gmail app-password connection also
+reads complete messages matched by its `.ics` invite search to extract attachments
+in memory. Those full messages are discarded after parsing.
 
 - **Gmail** uses your Gmail address and a Google app password. Turn on Google
   2-Step Verification, create an app password, then use **Connect mail**.
@@ -222,6 +238,10 @@ responses and local gallery saves. A live OpenAI request requires your own API
 project and uses its quota.
 
 ## Open-source design references
+
+[Product benchmark and implementation audit](docs/assistant-benchmark.md) compares
+six current projects, records evidence in YURI's code and tests, and explains
+the product choices in the desktop, Hermes and image updates.
 
 [Source walkthrough and reproducible experiments](docs/assistant-design.md) traces
 the voice pipeline, offline command recognition, and repeating reminders in

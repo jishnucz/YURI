@@ -19,6 +19,8 @@ class ReplyControl:
         self.cancelled = Event()
         self.project_used = Event()
         self.changed_files: list[str] = []
+        self.source = ""
+        self.hermes_stop: str | None = None
         self.status = status
         self.activity = activity
         self.approve = approve

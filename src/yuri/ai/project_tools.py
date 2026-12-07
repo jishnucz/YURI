@@ -242,6 +242,9 @@ class _McpHandler(BaseHTTPRequestHandler):
             try:
                 result = self.server.tools.call(params["name"], params.get("arguments", {}))
             except (OSError, KeyError, ValueError, TypeError, ReplyCancelled) as exc:
+                control = self.server.tools.control
+                if control is not None and not control.cancelled.is_set():
+                    control.activity("A Hermes project tool could not finish. Check the requested path or edit.")
                 result = str(exc) if isinstance(exc, ValueError) else "The project tool could not finish."
                 response["result"] = {"isError": True, "content": [{"type": "text", "text": result}]}
             else:

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener, urlopen
 
 
 KEEP_ALIVE = "60m"
@@ -20,6 +21,11 @@ def model_installed(model: str, installed: Sequence[str]) -> bool:
 
 class OllamaError(RuntimeError):
     """Raised when the local Ollama server cannot complete a request."""
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 class OllamaClient:
@@ -71,9 +77,35 @@ class OllamaClient:
             ) from exc
         return [model["name"] for model in payload.get("models", []) if "name" in model]
 
+    def stream_local_chat(
+        self, messages: Sequence[dict[str, str]], *, before_send: Callable[[], None] = lambda: None,
+    ) -> Iterator[str]:
+        endpoint = urlsplit(self.base_url)
+        if endpoint.scheme != "http" or endpoint.hostname not in {"127.0.0.1", "localhost", "::1"}:
+            raise OllamaError("Local-only replies require Ollama on this computer.")
+        if self.model.casefold().endswith((":cloud", "-cloud")):
+            raise OllamaError("Local-only replies need an installed local model. Set YURI_MODEL to its name.")
+        opener = build_opener(ProxyHandler({}), _NoRedirect())
+        request = Request(f"{self.base_url}/api/show", json.dumps({"model": self.model}).encode(),
+                          {"Content-Type": "application/json"})
+        try:
+            with opener.open(request, timeout=min(self.timeout_seconds, 5)) as response:
+                model = json.load(response)
+        except (OSError, ValueError) as exc:
+            raise OllamaError("Could not verify a local model. Start Ollama and check YURI_MODEL.") from exc
+        if not isinstance(model, dict) or model.get("remote_host") or model.get("remote_model"):
+            raise OllamaError("Local-only replies require a model running on this computer.")
+        if not isinstance(model.get("model_info"), dict):
+            raise OllamaError("Could not verify the Ollama model. Check YURI_MODEL and try again.")
+        before_send()
+        yield from self._stream_chat(messages, opener.open)
+
     def stream_chat(
         self, messages: Sequence[dict[str, str]]
     ) -> Iterator[str]:
+        yield from self._stream_chat(messages, urlopen)
+
+    def _stream_chat(self, messages: Sequence[dict[str, str]], open_request) -> Iterator[str]:
         payload = json.dumps(
             {
                 "model": self.model,
@@ -92,7 +124,7 @@ class OllamaClient:
             method="POST",
         )
         try:
-            with urlopen(request, timeout=self.timeout_seconds) as response:
+            with open_request(request, timeout=self.timeout_seconds) as response:
                 for raw_line in response:
                     if not raw_line.strip():
                         continue
@@ -100,18 +132,19 @@ class OllamaClient:
                         chunk = json.loads(raw_line.decode("utf-8"))
                     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                         raise OllamaError("Ollama returned an invalid response chunk.") from exc
-                    if "error" in chunk:
-                        raise OllamaError(f"Ollama error: {chunk['error']}")
-                    content = chunk.get("message", {}).get("content", "")
+                    if not isinstance(chunk, dict) or "error" in chunk:
+                        raise OllamaError("Ollama could not finish the reply. Check the model and try again.")
+                    message = chunk.get("message", {})
+                    content = message.get("content", "") if isinstance(message, dict) else None
+                    if not isinstance(content, str):
+                        raise OllamaError("Ollama returned an invalid response chunk.")
                     if content:
                         yield content
                     if chunk.get("done"):
                         return
         except HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace").strip()
-            raise OllamaError(
-                f"Ollama request failed ({exc.code}): {detail or exc.reason}"
-            ) from exc
+            exc.close()
+            raise OllamaError(f"Ollama request failed (HTTP {exc.code}). Check the model and try again.") from exc
         except (URLError, TimeoutError, OSError) as exc:
             raise OllamaError(
                 "Could not complete the request with local Ollama. "

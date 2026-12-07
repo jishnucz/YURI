@@ -7,21 +7,20 @@ import os
 from pathlib import Path
 from threading import Thread
 import tkinter as tk
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
 import webbrowser
 
 from PIL import Image, ImageTk
 from keyring.errors import KeyringError
 
 from yuri.ai.images import (
-    IMAGE_MODELS, ImageGenerationError, forget_image_key, generate_image, image_key,
+    IMAGE_MODELS, IMAGE_SIZES, ImageGenerationError, forget_image_key, generate_image, image_key,
     list_generated_images, save_generated_image, save_image_key,
 )
 from yuri.config import Settings
 from yuri.integrations.google import GoogleIntegrationError
 
 
-_SIZES = {"Square": "1024x1024", "Landscape": "1536x1024", "Portrait": "1024x1536"}
 _KEY_ERRORS = (GoogleIntegrationError, KeyringError, OSError)
 
 
@@ -35,6 +34,7 @@ class ImagesPanel:
         self.photo: ImageTk.PhotoImage | None = None
         self._resize_job: str | None = None
         self._busy = False
+        self._saving = False
         self._folder_error = ""
         try:
             self.directory = settings.image_gallery()
@@ -67,13 +67,13 @@ class ImagesPanel:
                                   values=tuple(dict.fromkeys((settings.image_model, *IMAGE_MODELS))))
         self.model.set(settings.image_model)
         self.model.grid(row=0, column=0, sticky="ew")
-        self.size = ttk.Combobox(selectors, width=9, state="readonly", values=list(_SIZES))
+        self.size = ttk.Combobox(selectors, width=9, state="readonly", values=list(IMAGE_SIZES))
         self.size.current(0)
         self.size.grid(row=0, column=1, padx=(5, 0))
         self.generate_button = ttk.Button(controls, text="Generate with OpenAI", command=self._generate,
                                           style="Accent.TButton")
         self.generate_button.grid(row=3, column=0, sticky="ew", pady=(8, 3))
-        ttk.Label(controls, text="Sends this prompt to OpenAI. API charges may apply.",
+        ttk.Label(controls, text="Online only. Sends this prompt to OpenAI and may use API quota or incur charges.",
                   style="PanelMuted.TLabel", wraplength=245, justify="left").grid(row=4, column=0, sticky="w")
         self.status = ttk.Label(controls, style="PanelMuted.TLabel", wraplength=248, justify="left")
         self.status.grid(row=5, column=0, sticky="ew", pady=(7, 2))
@@ -85,7 +85,8 @@ class ImagesPanel:
         title.grid(row=7, column=0, sticky="ew", pady=(9, 4))
         title.columnconfigure(0, weight=1)
         ttk.Label(title, text="Saved gallery", style="Panel.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Button(title, text="Folder…", style="Chip.TButton", command=self._choose_folder).grid(row=0, column=1)
+        self.folder_button = ttk.Button(title, text="Folder…", style="Chip.TButton", command=self._choose_folder)
+        self.folder_button.grid(row=0, column=1)
         gallery = ttk.Frame(controls, style="Panel.TFrame")
         gallery.grid(row=8, column=0, sticky="nsew")
         gallery.rowconfigure(0, weight=1)
@@ -169,15 +170,21 @@ class ImagesPanel:
 
     def _generate(self) -> None:
         prompt = self.prompt.get("1.0", "end-1c").strip()
-        if self._busy:
+        if self._busy or self._saving:
             return
         if not prompt:
             self.status.configure(text="Describe the image you want to generate.")
             self.prompt.focus_set()
             return
-        model, size = self.model.get(), _SIZES[self.size.get()]
+        if self.generated is not None and not messagebox.askyesno(
+            "Unsaved image", "Generate another image? If successful, it will replace your unsaved preview.",
+            parent=self.prompt, default="no",
+        ):
+            return
+        model, size = self.model.get(), IMAGE_SIZES[self.size.get()]
         self._busy = True
         self.generate_button.state(["disabled"])
+        self.save_button.state(["disabled"])
         self.status.configure(text=f"Generating with {model}…")
         self.progress.grid()
         self.progress.start(12)
@@ -199,6 +206,7 @@ class ImagesPanel:
         self.progress.stop()
         self.progress.grid_remove()
         self.generate_button.state(["!disabled"])
+        self.save_button.state(["!disabled"] if self.generated is not None else ["disabled"])
         if data is None:
             self.status.configure(text=error)
             return
@@ -216,6 +224,8 @@ class ImagesPanel:
         self._draw_preview()
 
     def _choose_folder(self) -> None:
+        if self._saving:
+            return
         chosen = filedialog.askdirectory(parent=self.prompt, initialdir=self.directory if self.directory.is_dir()
                                          else self.settings.database_path.parent)
         if not chosen:
@@ -239,11 +249,29 @@ class ImagesPanel:
         self.status.configure(text="Gallery folder updated.")
 
     def _save(self) -> None:
-        if self.generated is None:
+        if self.generated is None or self._busy or self._saving:
             return
-        try:
-            saved = save_generated_image(self.directory, self.generated)
-        except OSError:
+        directory, image = self.directory, self.generated
+        self._saving = True
+        for button in (self.save_button, self.folder_button, self.generate_button):
+            button.state(["disabled"])
+        self.status.configure(text="Saving the image…")
+
+        def work() -> None:
+            try:
+                saved = save_generated_image(directory, image)
+            except OSError:
+                saved = None
+            self.events.put(("image_saved", saved))
+
+        Thread(target=work, daemon=True).start()
+
+    def finish_save(self, saved: Path | None) -> None:
+        self._saving = False
+        self.folder_button.state(["!disabled"])
+        self.generate_button.state(["!disabled"])
+        if saved is None:
+            self.save_button.state(["!disabled"])
             self.status.configure(text="Could not save the image. Choose a writable gallery folder.")
             return
         self.generated = None
@@ -268,7 +296,7 @@ class ImagesPanel:
         if not selected:
             return
         path = self.paths[selected[0]]
-        self.save_button.state(["disabled"] if path else ["!disabled"])
+        self.save_button.state(["disabled"] if path or self._busy or self._saving else ["!disabled"])
         try:
             source = path if path else io.BytesIO(self.generated)
             with Image.open(source, formats=["PNG"]) as image:

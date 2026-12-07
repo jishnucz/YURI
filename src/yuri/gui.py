@@ -144,6 +144,7 @@ class YuriDesktopApp:
         self.store = store or MemoryStore(settings.database_path)
         self.assistant = Assistant(settings, self.store)
         self._hermes_mode = tk.BooleanVar(master=root, value=self.assistant.use_hermes)
+        self._local_only = tk.BooleanVar(master=root, value=False)
         self._use_memories = tk.BooleanVar(master=root, value=True)
         self.conversation_id = (
             self.store.latest_conversation_id()
@@ -230,6 +231,8 @@ class YuriDesktopApp:
             padding=(10, 8),
         )
         style.map("TEntry", bordercolor=[("focus", _CYAN)], lightcolor=[("focus", _CYAN)])
+        style.configure("TCheckbutton", focuscolor=_CYAN)
+        style.map("TCheckbutton", foreground=[("disabled", _MUTED), ("focus", _CYAN)])
         style.configure(
             "TButton",
             background=_PANEL_LIGHT,
@@ -318,7 +321,6 @@ class YuriDesktopApp:
         self._build_connections_tab()
         self.images = ImagesPanel(self.images_tab, self.settings, self._events)
         self._select_tab(0)
-        self.message_entry.focus_set()
         self.root.bind("<Control-n>", lambda _event: self._new_conversation())
         self.root.bind("<Control-f>", lambda _event: self._show_history())
         for index in range(len(self._nav_buttons)):
@@ -328,6 +330,8 @@ class YuriDesktopApp:
         self.notebook.select(index)
         for i, button in enumerate(self._nav_buttons):
             button.configure(style="NavActive.TButton" if i == index else "Nav.TButton")
+        if index == 0:
+            self.message_entry.focus_set()
 
     def _build_hud(self) -> None:
         hud = ttk.Frame(self.root, style="Panel.TFrame", padding=(15, 18, 15, 15))
@@ -797,11 +801,24 @@ class YuriDesktopApp:
         self.hermes_button = ttk.Checkbutton(options, text="Use Hermes", variable=self._hermes_mode,
                                             command=self._set_hermes_mode)
         self.hermes_button.pack(side="left", padx=(0, 14))
-        ttk.Checkbutton(options, text="Include saved memories", variable=self._use_memories).pack(side="left")
+        self.memories_button = ttk.Checkbutton(options, text="Include saved memories", variable=self._use_memories,
+                                               command=self._update_chat_route)
+        self.memories_button.pack(side="left", padx=(0, 14))
+        self.local_only_button = ttk.Checkbutton(options, text="Local only", variable=self._local_only,
+                                                 command=self._update_chat_route)
+        self.local_only_button.pack(side="left")
+        self.chat_route = ttk.Label(heading, style="Muted.TLabel", justify="left")
+        self.chat_route.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(3, 0))
         self.hermes_status = ttk.Label(heading, style="Muted.TLabel", justify="left")
-        self.hermes_status.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(3, 0))
+        self.hermes_status.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(2, 0))
         self.hermes_status.configure(text=self._hermes_idle_text())
-        heading.bind("<Configure>", lambda event: self.hermes_status.configure(wraplength=event.width))
+        self._update_chat_route()
+
+        def wrap_status(event) -> None:
+            self.chat_route.configure(wraplength=event.width)
+            self.hermes_status.configure(wraplength=event.width)
+
+        heading.bind("<Configure>", wrap_status)
         transcript_frame = tk.Frame(tab, background=_PANEL, highlightthickness=1,
                                     highlightbackground=_LINE)
         transcript_frame.grid(row=1, column=0, sticky="nsew")
@@ -1036,6 +1053,17 @@ class YuriDesktopApp:
             return
         self.assistant.use_hermes = enabled
         self.hermes_status.configure(text=self._hermes_idle_text(), foreground=_MUTED)
+        self._update_chat_route()
+
+    def _update_chat_route(self) -> None:
+        if self._hermes_mode.get():
+            description = "Model replies use local Hermes, with local Ollama as a fallback."
+        elif self._local_only.get():
+            description = "Model replies use local Ollama."
+        else:
+            data = "Chat history and included memories" if self._use_memories.get() else "Chat messages"
+            description = f"{data} may go to your configured cloud provider."
+        self.chat_route.configure(text=description)
 
     def _hermes_idle_text(self) -> str:
         if not self.assistant.use_hermes:
@@ -1490,48 +1518,57 @@ class YuriDesktopApp:
         self._set_state("thinking")
         self._set_chat_controls(True)
         self.chat_status.configure(text="Preparing reply…", foreground=_CYAN)
-        Thread(target=self._stream_chat, args=(self.conversation_id, prompt, control, self._use_memories.get()),
+        Thread(target=self._stream_chat,
+               args=(self.conversation_id, prompt, control, self._use_memories.get(), self._local_only.get()),
                daemon=True).start()
         return True
 
-    def _stream_chat(self, conversation_id: int, prompt: str, control: ReplyControl, include_memories: bool) -> None:
+    def _stream_chat(self, conversation_id: int, prompt: str, control: ReplyControl,
+                     include_memories: bool, local_only: bool) -> None:
         try:
             for chunk in self.assistant.stream_reply(conversation_id, prompt, control=control,
-                                                     include_memories=include_memories):
+                                                     include_memories=include_memories, local_only=local_only):
+                control.check()
                 self._events.put(("chat_chunk", (control, chunk)))
+            control.check()
         except ReplyCancelled:
             self._events.put(("chat_cancelled", (control, None)))
         except (OllamaError, OSError, ValueError, sqlite3.Error) as exc:
             self._events.put(("chat_error", (control, str(exc))))
         else:
-            label = self.assistant.last_model
-            if self.assistant.cloud_error and not self.assistant.use_hermes and label == self.settings.model:
-                label += f" · cloud skipped: {self.assistant.cloud_error}"
-            self._events.put(("chat_done", (control, label)))
+            self._events.put(("chat_done", (control, control.source or "YURI")))
 
     def _set_chat_controls(self, busy: bool) -> None:
-        for button in (self.send_button, self.new_button, self.history_button, self.hermes_button):
+        for button in (self.send_button, self.new_button, self.history_button, self.hermes_button,
+                       self.memories_button, self.local_only_button):
             button.state(["disabled"] if busy else ["!disabled"])
         self.mic_button.state(["disabled"] if busy or self._ptt_busy else ["!disabled"])
         self.cancel_button.state(["!disabled"] if busy else ["disabled"])
 
     def _cancel_chat(self) -> None:
         control = self._chat_control
-        if control is None:
+        if control is None or control.cancelled.is_set():
             return
         control.cancel()
         if self._approval_dialog:
             self._finish_review(False)
         self._stop_speaking()
+        if self.assistant.use_hermes and (not control.source or control.source.startswith("Hermes")):
+            message = "Hermes · cancellation requested · waiting for the gateway"
+            self.hermes_status.configure(text=message, foreground=_CYAN)
+            self.chat_status.configure(text=message, foreground=_CYAN)
+            self.cancel_button.state(["disabled"])
+            return
+        self._finish_cancelled_chat(control, "Reply cancelled in YURI. The model may still be finishing.")
+
+    def _finish_cancelled_chat(self, control: ReplyControl, message: str) -> None:
         if self._chat_has_text:
             self._append_transcript("\n")
-        self._append_transcript("Reply cancelled.\n", "activity")
+        self._append_transcript(f"{message}\n", "activity")
         if control.changed_files:
             applied = ", ".join(dict.fromkeys(control.changed_files))
             self._append_transcript(f"Edits applied before cancellation: {applied}\n", "activity")
-        self.chat_status.configure(text="Reply cancelled.", foreground=_MUTED)
-        if self.assistant.use_hermes:
-            self.hermes_status.configure(text="Hermes enabled · cancelling task", foreground=_MUTED)
+        self.chat_status.configure(text=message, foreground=_MUTED)
         self._finish_chat()
 
     def _finish_chat(self) -> None:
@@ -2054,8 +2091,13 @@ class YuriDesktopApp:
 
     def _chat_event(self, kind: str, control: ReplyControl, value: Any) -> None:
         if control is not self._chat_control:
-            if kind == "chat_cancelled" and self._chat_control is None and self.assistant.use_hermes:
-                self.hermes_status.configure(text=self._hermes_idle_text(), foreground=_MUTED)
+            return
+        if control.cancelled.is_set() or kind == "chat_cancelled":
+            if kind in {"chat_cancelled", "chat_done", "chat_error"}:
+                message = control.hermes_stop or "Reply cancelled in YURI."
+                if self.assistant.use_hermes:
+                    self.hermes_status.configure(text=message, foreground=_MUTED)
+                self._finish_cancelled_chat(control, message)
             return
         if kind == "chat_status":
             if value.startswith("Hermes ·"):
@@ -2072,7 +2114,7 @@ class YuriDesktopApp:
             if not self._chat_has_text:
                 self._append_message("YURI", None, "assistant")
                 self._chat_has_text = True
-                self.chat_status.configure(text="Receiving reply…", foreground=_CYAN)
+                self.chat_status.configure(text=f"Receiving reply · {control.source or 'YURI'}", foreground=_CYAN)
             self._append_transcript(str(value), "assistant_body")
             if self._speak_reply:
                 sentences, self._say_pending = split_sentences(self._say_pending + str(value))
@@ -2095,11 +2137,16 @@ class YuriDesktopApp:
             self._refresh_today()
         elif kind == "chat_error":
             self._append_transcript(f"\nYURI could not answer. {value}\n", "error")
+            if control.hermes_stop:
+                self._append_transcript(f"{control.hermes_stop}\n", "activity")
+            if control.changed_files:
+                applied = ", ".join(dict.fromkeys(control.changed_files))
+                self._append_transcript(f"Edits applied before the error: {applied}\n", "activity")
+            if self.assistant.use_hermes and control.source.startswith("Hermes"):
+                self.hermes_status.configure(text="Hermes · task failed", foreground=_RED)
             self.chat_status.configure(text="Reply failed", foreground=_RED)
             self._stop_speaking()
             self._finish_chat()
-        elif kind == "chat_cancelled":
-            self._cancel_chat()
 
     def _drain_events(self) -> None:
         try:
@@ -2116,6 +2163,8 @@ class YuriDesktopApp:
                             self.hermes_status.configure(text=self._hermes_idle_text(), foreground=_MUTED)
                 elif kind == "image_result":
                     self.images.finish(*value)
+                elif kind == "image_saved":
+                    self.images.finish_save(value)
                 elif kind == "model_status":
                     self.model_label.configure(text=str(value))
                     self._set_link("CORE AI", str(value).startswith("Connected"))

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -45,6 +45,8 @@ class ApiClient:
         self.model = model
         self.timeout_seconds = timeout_seconds
         self.backup_model = backup_model if backup_model != model else ""
+        self.provider_name = next((name.split(" (")[0] for name, settings in PROVIDERS.items()
+                                   if settings[0] == self.base_url), "AI provider")
 
     # --- stored configuration (Windows Credential Manager) --------------------
 
@@ -119,16 +121,20 @@ class ApiClient:
         except HTTPError as exc:
             raise OllamaError(_http_error(exc)) from exc
         except (URLError, TimeoutError, OSError, ValueError) as exc:
-            raise OllamaError(f"Could not reach the AI provider: {exc}") from exc
+            raise OllamaError("Could not reach the AI provider. Check your connection.") from exc
         return [str(item.get("id", "")) for item in data.get("data", []) if item.get("id")]
 
-    def stream_chat(self, messages: Sequence[dict[str, str]]) -> Iterator[str]:
+    def stream_chat(
+        self, messages: Sequence[dict[str, str]], *, on_model: Callable[[str], None] = lambda _model: None,
+    ) -> Iterator[str]:
         try:
+            on_model(self.model)
             yield from self._stream(self.model, messages)
         except _Retryable as busy:
             if not self.backup_model:
                 raise OllamaError(str(busy)) from busy
             try:
+                on_model(self.backup_model)
                 yield from self._stream(self.backup_model, messages)
             except _Retryable as exc:
                 raise OllamaError(str(exc)) from exc
@@ -149,13 +155,22 @@ class ApiClient:
                         chunk = json.loads(data)
                     except json.JSONDecodeError as exc:
                         raise OllamaError("The AI provider sent an unreadable response.") from exc
-                    if error := chunk.get("error"):
-                        detail = error.get("message") if isinstance(error, dict) else str(error)
-                        raise OllamaError(detail or "The AI provider could not finish the reply.")
-                    for choice in chunk.get("choices", []):
+                    if not isinstance(chunk, dict) or chunk.get("error"):
+                        raise OllamaError("The AI provider could not finish the reply.")
+                    choices = chunk.get("choices", [])
+                    if not isinstance(choices, list):
+                        raise OllamaError("The AI provider sent an unreadable response.")
+                    for choice in choices:
+                        if not isinstance(choice, dict):
+                            raise OllamaError("The AI provider sent an unreadable response.")
                         if choice.get("finish_reason") == "error":
                             raise OllamaError("The AI provider could not finish the reply.")
-                        content = (choice.get("delta") or {}).get("content")
+                        delta = choice.get("delta")
+                        if delta is not None and not isinstance(delta, dict):
+                            raise OllamaError("The AI provider sent an unreadable response.")
+                        content = (delta or {}).get("content")
+                        if content is not None and not isinstance(content, str):
+                            raise OllamaError("The AI provider sent an unreadable response.")
                         if content:
                             started = True
                             yield content
@@ -164,7 +179,7 @@ class ApiClient:
                 raise _Retryable(_http_error(exc)) from exc
             raise OllamaError(_http_error(exc)) from exc
         except (URLError, TimeoutError, OSError) as exc:
-            raise OllamaError(f"Could not reach the AI provider: {exc}") from exc
+            raise OllamaError("Could not reach the AI provider. Check your connection.") from exc
 
 
 class _Retryable(OllamaError):
@@ -172,7 +187,7 @@ class _Retryable(OllamaError):
 
 
 def _http_error(exc: HTTPError) -> str:
-    detail = exc.read().decode("utf-8", errors="replace")[:300]
+    exc.close()
     if exc.code in (401, 403):
         return "The AI provider rejected the API key."
     if exc.code == 429:
@@ -181,4 +196,4 @@ def _http_error(exc: HTTPError) -> str:
         return "The AI provider is overloaded right now."
     if exc.code == 404:
         return "That AI model has been retired by the provider."
-    return f"AI provider error {exc.code}: {detail}"
+    return f"AI provider error (HTTP {exc.code}). Check the provider settings and try again."

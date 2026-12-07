@@ -104,9 +104,11 @@ class DesktopSmokeTests(unittest.TestCase):
         slow_finished = Event()
 
         def slow_reply(*_args, **_kwargs):
-            time.sleep(0.15)
-            yield "Late reply"
-            slow_finished.set()
+            try:
+                time.sleep(0.15)
+                yield "Late reply"
+            finally:
+                slow_finished.set()
 
         with patch.object(app.assistant, "stream_reply", side_effect=slow_reply):
             app._start_chat("Slow question")
@@ -114,6 +116,37 @@ class DesktopSmokeTests(unittest.TestCase):
             until(lambda: slow_finished.is_set() and app._events.empty())
         self.assertIn("Reply cancelled", app.transcript.get("1.0", "end"))
         self.assertNotIn("Late reply", app.transcript.get("1.0", "end"))
+
+        app.local_only_button.invoke()
+        self.assertIn("local Ollama", app.chat_route.cget("text"))
+        with patch.object(app.assistant, "stream_reply", return_value=iter(["Local answer"])) as reply:
+            self.assertTrue(app._start_chat("A local question"))
+            until(lambda: app._chat_control is None)
+            self.assertTrue(reply.call_args.kwargs["local_only"])
+
+        started, finish_stop = Event(), Event()
+
+        def cancel_hermes(*_args, control, **_kwargs):
+            control.source = "Hermes · local Ollama"
+            control.changed_files.append("approved.txt")
+            started.set()
+            finish_stop.wait(3)
+            control.hermes_stop = "Hermes · run ended (cancelled)"
+            control.check()
+            yield "Unexpected reply"
+
+        app.assistant.use_hermes = True
+        with patch.object(app.assistant, "stream_reply", side_effect=cancel_hermes):
+            app._start_chat("An agent request")
+            until(started.is_set)
+            app._cancel_chat()
+            self.assertIn("cancellation requested", app.chat_status.cget("text"))
+            self.assertIsNotNone(app._chat_control)
+            finish_stop.set()
+            until(lambda: app._chat_control is None)
+        app.assistant.use_hermes = False
+        self.assertIn("run ended (cancelled)", app.chat_status.cget("text"))
+        self.assertIn("Edits applied before cancellation: approved.txt", app.transcript.get("1.0", "end"))
 
         def request_edit(*_args, control, **_kwargs):
             approved = control.approve("sample.txt", "-Before\n+After\n")
@@ -199,7 +232,13 @@ class DesktopSmokeTests(unittest.TestCase):
             app.images._generate()
             until(lambda: not app.images._busy)
         self.assertGreater(app.images.photo.width(), 100)
+        with patch("yuri.image_panel.save_generated_image", side_effect=PermissionError):
+            app.images._save()
+            until(lambda: not app.images._saving)
+        self.assertEqual(app.images.generated, buffer.getvalue())
+        self.assertIn("writable gallery folder", app.images.status.cget("text"))
         app.images._save()
+        until(lambda: not app.images._saving)
         self.assertTrue(app.images.paths[0].is_file())
         self.assertEqual(app.images.paths[0].read_bytes(), buffer.getvalue())
         self.assertEqual(errors, [])
