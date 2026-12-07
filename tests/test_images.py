@@ -91,7 +91,7 @@ class ImageGenerationTests(unittest.TestCase):
             first = save_generated_image(target, png)
             second = save_generated_image(target, png)
             (target / "unrelated.png").write_bytes(png)
-            self.assertEqual(target, root / "Artwork")
+            self.assertTrue(target.samefile(root / "Artwork"))
             self.assertNotEqual(first, second)
             self.assertEqual(set(list_generated_images(target)), {first, second})
             self.assertEqual(first.read_bytes(), png)
