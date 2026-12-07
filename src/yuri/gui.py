@@ -18,7 +18,7 @@ from pathlib import Path
 from urllib.parse import quote
 from threading import Event, Thread
 from tkinter import filedialog, messagebox, ttk
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 from yuri import network, skills
 from yuri.ai.api import PROVIDERS, ApiClient
@@ -30,6 +30,7 @@ from yuri.config import Settings
 from yuri.integrations.google import GoogleIntegrationError, GoogleServices
 from yuri.integrations.quick import APP_PASSWORD_PAGE, QuickServices, load_services
 from yuri.image_panel import ImagesPanel
+from yuri.memory.archive import copy_database, export_conversation
 from yuri.memory.store import MemoryStore
 from yuri.monitor import Watcher, split_sender
 from yuri.voice.session import VoiceSession, split_sentences
@@ -182,6 +183,7 @@ class YuriDesktopApp:
         self._watcher = Watcher(store=self.store)
         self._task_ids: list[int] = []
         self._reminder_ids: list[int] = []
+        self._data_running = False
         self._memory_ids: list[int] = []
 
         self._configure_window()
@@ -1317,12 +1319,15 @@ class YuriDesktopApp:
             parent.bind("<Configure>", lambda e, lb=label: lb.configure(wraplength=max(200, e.width - 36)), add="+")
             return label
 
-        def buttons(parent: ttk.Frame, row: int, *specs: tuple[str, Any, str]) -> None:
+        def buttons(parent: ttk.Frame, row: int, *specs: tuple[str, Any, str]) -> list[ttk.Button]:
             frame = ttk.Frame(parent, style="Panel.TFrame")
             frame.grid(row=row, column=0, sticky="w", pady=(2, 4))
+            controls = []
             for column, (text, command, style) in enumerate(specs):
-                ttk.Button(frame, text=text, command=command, style=style).grid(
-                    row=0, column=column, padx=(0, 6))
+                button = ttk.Button(frame, text=text, command=command, style=style)
+                button.grid(row=0, column=column, padx=(0, 6))
+                controls.append(button)
+            return controls
 
         # Left: mail + calendar ------------------------------------------------------
         heading(left, 0, "MAIL & CALENDAR")
@@ -1352,6 +1357,13 @@ class YuriDesktopApp:
         buttons(left, 13,
                 ("Connect with OAuth", self._connect_google, "TButton"),
                 ("Remove OAuth", self._disconnect_google, "TButton"))
+        ttk.Separator(left).grid(row=14, column=0, sticky="ew", pady=10)
+        heading(left, 15, "LOCAL DATA")
+        hint(left, 16, "Backups and chat exports are private files. Restore creates a separate database.")
+        self.data_buttons = buttons(left, 17, ("Back up data…", self._backup_data, "TButton"),
+                                    ("Restore backup…", self._restore_data, "TButton"))
+        self.data_buttons += buttons(left, 18, ("Export current chat…", self._export_chat, "TButton"))
+        self.data_status = hint(left, 19, "")
 
         # Right: AI + voice ------------------------------------------------------------
         heading(right, 0, "INTELLIGENCE")
@@ -1423,6 +1435,54 @@ class YuriDesktopApp:
             self._events.put(("diagnostics", report))
 
         Thread(target=worker, daemon=True).start()
+
+    def _data_file(self, title: str, name: str, *, text_file: bool = False) -> str:
+        extension = ".txt" if text_file else ".sqlite3"
+        filetype = "Text" if text_file else "SQLite database"
+        return filedialog.asksaveasfilename(parent=self.root, title=title, initialfile=name,
+                                            defaultextension=extension, confirmoverwrite=False,
+                                            filetypes=[(filetype, f"*{extension}"), ("All files", "*.*")])
+
+    def _backup_data(self) -> None:
+        filename = self._data_file("Back up YURI data", f"YURI-backup-{date.today()}.sqlite3")
+        if filename:
+            self._run_data_action(lambda: copy_database(self.store.database_path, Path(filename)),
+                                  f"Backup saved to {filename}.")
+
+    def _restore_data(self) -> None:
+        backup = filedialog.askopenfilename(parent=self.root, title="Choose a YURI backup",
+                                             filetypes=[("SQLite database", "*.sqlite3 *.db"), ("All files", "*.*")])
+        if not backup:
+            return
+        filename = self._data_file("Restore to a new database file", f"YURI-restored-{date.today()}.sqlite3")
+        if filename:
+            self._run_data_action(lambda: copy_database(Path(backup), Path(filename)),
+                                  f"Restored to {filename}. Quit YURI, then start it with YURI_DB_PATH set to this file.")
+
+    def _export_chat(self) -> None:
+        conversation_id = self.conversation_id
+        filename = self._data_file("Export current chat", f"YURI-chat-{conversation_id}.txt", text_file=True)
+        if filename:
+            self._run_data_action(lambda: export_conversation(self.store, conversation_id, Path(filename)),
+                                  f"Chat exported to {filename}.")
+
+    def _run_data_action(self, action: Callable[[], None], success: str) -> None:
+        if self._data_running:
+            return
+        self._data_running = True
+        self.data_status.configure(text="Working…", foreground=_MUTED)
+        for button in self.data_buttons:
+            button.state(["disabled"])
+
+        def worker() -> None:
+            try:
+                action()
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                self._events.put(("data_status", (False, str(exc))))
+            else:
+                self._events.put(("data_status", (True, success)))
+
+        Thread(target=worker).start()
 
     def _provider_changed(self, _event: Any) -> None:
         self.api_model_entry.delete(0, "end")
@@ -2255,6 +2315,12 @@ class YuriDesktopApp:
                     if ok:
                         self.api_key_entry.delete(0, "end")
                         self.assistant.reset_cloud()
+                elif kind == "data_status":
+                    ok, message = value
+                    self._data_running = False
+                    self.data_status.configure(text=message, foreground=_GREEN if ok else _RED)
+                    for button in self.data_buttons:
+                        button.state(["!disabled"])
                 elif kind == "dashboard":
                     self._show_dashboard(value)
                 elif kind == "dashboard_error":

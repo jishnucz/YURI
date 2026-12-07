@@ -4,7 +4,7 @@
 and reminders, check your day, or chat with an Ollama model on your computer.
 Tasks, timers, saved memories, and chat history are stored locally.
 
-[Get started](#get-started-on-windows) · [Try a command](#try-a-command) · [Setup guide](docs/setup.md) · [What's missing](#whats-missing)
+[Get started](#get-started-on-windows) · [Try a command](#try-a-command) · [Backups and export](#backups-and-export) · [Setup guide](docs/setup.md)
 
 ![YURI Chat on Windows showing a weekday reminder, a delivery estimate, and confirmation that one shipment's reminders are off](docs/screenshots/chat.png)
 
@@ -84,7 +84,14 @@ estimates come from email headers. Try `help` in Chat for more commands.
 - **When you connect mail or calendar.** YURI uses read-only access. Mail alerts
   and shipment checks read headers. The Gmail app-password integration reads
   complete messages that match its `.ics` invite search to extract calendar
-  attachments in memory. [Connection details](docs/setup.md#gmail-and-calendar
+  attachments in memory. [Connection details](docs/setup.md#gmail-and-calendar)
+
+## Backups and export
+
+Open **Connections → Local data** to back up your SQLite records, restore a
+backup to a separate database, or export the current chat as UTF-8 text. Backup
+and restore work offline and preserve existing files. Use `YURI_DB_PATH` to
+open the restored database. [Backups, restore, and terminal commands](docs/setup.md#backups-restore-and-chat-export)
 
 ## Development
 
@@ -95,7 +102,9 @@ estimates come from email headers. Try `help` in Chat for more commands.
 ```
 
 Tests cover Windows desktop behavior, persistence, voice and reminder flows,
-Hermes approvals, and mocked provider, mail, calendar, and image requests.
+backup and restore, Hermes approvals, and mocked provider, mail, calendar, and
+image requests. GitHub runs the Windows suite on pushes to `main` and on pull
+requests. [Windows checks](https://github.com/jishnucz/YURI/actions/workflows/windows-tests.yml)
 [Verification report](docs/verification.md) · [Product benchmark](docs/assistant-benchmark.md) · [Architecture walkthrough](docs/assistant-design.md)
 
 When reporting a bug, include your Windows version, the steps to reproduce it,

@@ -144,3 +144,34 @@ Run `.\.venv\Scripts\python.exe -m yuri.cli` for text chat. Add `--voice` for
 hands-free mode or `--push-to-talk` to record on demand. CLI commands include
 `/new`, `/search`, `/remember`, `/memories`, `/edit`, `/forget`, `/tasks`, and
 `/reminders`.
+
+## Backups, restore, and chat export
+
+Open **Connections → Local data**. **Back up data** writes a SQLite snapshot
+of conversations, memories, tasks, reminders, and delivery dismissals. It can be
+used while YURI is running. **Restore backup** verifies the source and writes
+it to a new file. **Export current chat** writes the selected conversation as
+plain text. Choose unused filenames for all three operations.
+
+You can also use these commands from the checkout. Terminal chat export saves
+the latest conversation. Backup and export use the database selected by
+`YURI_DB_PATH` or the Windows default if it is unset.
+
+```powershell
+.\.venv\Scripts\python.exe -m yuri.cli --backup-db .\yuri-backup.sqlite3
+.\.venv\Scripts\python.exe -m yuri.cli --restore-db .\yuri-backup.sqlite3 .\yuri-restored.sqlite3
+.\.venv\Scripts\python.exe -m yuri.cli --export-chat .\yuri-chat.txt
+```
+
+To open the restored records, select **Quit YURI** in any running desktop
+instance. Then start it with the restored path in this PowerShell session.
+
+```powershell
+$env:YURI_DB_PATH = (Resolve-Path -LiteralPath '.\yuri-restored.sqlite3').Path
+.\.venv\Scripts\python.exe -m yuri.cli --desktop
+```
+
+Copy the backup file to the new PC if you are moving your data. Credentials in
+Windows Credential Manager, generated images, logs, and companion settings files
+are outside the SQLite backup. The backup and export contain readable private
+data, so choose where you keep them accordingly.

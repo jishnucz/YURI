@@ -6,6 +6,8 @@ import logging
 import sys
 import argparse
 from datetime import date, datetime
+from pathlib import Path
+import sqlite3
 
 from yuri.ai.ollama import OllamaError, model_installed
 from yuri.assistant import Assistant
@@ -13,6 +15,7 @@ from yuri.briefing import build_daily_briefing
 from yuri.config import Settings
 from yuri.integrations.google import GoogleIntegrationError, GoogleServices
 from yuri.integrations.quick import load_services
+from yuri.memory.archive import copy_database, export_conversation
 from yuri.memory.store import Memory, MemoryStore, Reminder, Task
 from yuri.startup import (
     get_startup_command,
@@ -126,7 +129,34 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="Remove YURI's Google authorization from Windows Credential Manager.",
     )
+    voice_modes.add_argument("--backup-db", type=Path, metavar="FILE", help="Back up local records to a new SQLite file.")
+    voice_modes.add_argument("--restore-db", type=Path, nargs=2, metavar=("BACKUP", "NEW_FILE"),
+                             help="Restore a backup into a new SQLite file.")
+    voice_modes.add_argument("--export-chat", type=Path, metavar="FILE", help="Export the latest chat as UTF-8 text.")
     arguments = parser.parse_args(argv)
+    if arguments.backup_db or arguments.restore_db or arguments.export_chat:
+        try:
+            if arguments.restore_db:
+                backup, destination = arguments.restore_db
+                copy_database(backup, destination)
+                print(f"Restored to {destination}. Set YURI_DB_PATH to that file to open it.")
+            else:
+                source = Settings.from_env().database_path
+                if arguments.backup_db:
+                    copy_database(source, arguments.backup_db)
+                    print(f"Backup saved to {arguments.backup_db}.")
+                else:
+                    if not source.is_file():
+                        raise FileNotFoundError("The YURI database was not found.")
+                    store = MemoryStore(source)
+                    conversation_id = store.latest_conversation_id()
+                    if conversation_id is None:
+                        raise ValueError("There is no saved conversation to export.")
+                    export_conversation(store, conversation_id, arguments.export_chat)
+                    print(f"Chat saved to {arguments.export_chat}.")
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            parser.exit(1, f"YURI data operation failed. {exc}\n")
+        return
     if arguments.desktop:
         from yuri.gui import main as desktop_main
 

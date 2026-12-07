@@ -250,6 +250,25 @@ class DesktopSmokeTests(unittest.TestCase):
         self.assertEqual(app.google_label.cget("text"), "Not connected")
         self.assertIn("Offline", app._summary_label.cget("text"))
 
+        app._select_tab(4)
+        backup, restored, transcript = (Path(directory) / name for name in ("copy.db", "restored.db", "chat.txt"))
+        with patch("yuri.gui.filedialog.asksaveasfilename", side_effect=[str(backup), str(restored), str(transcript)]), patch(
+            "yuri.gui.filedialog.askopenfilename", return_value=str(backup),
+        ):
+            app.data_buttons[0].invoke()
+            until(lambda: not app._data_running)
+            self.assertIn("Backup saved", app.data_status.cget("text"))
+            app.data_buttons[1].invoke()
+            until(lambda: not app._data_running)
+            self.assertIn("Restored to", app.data_status.cget("text"))
+            app.data_buttons[2].invoke()
+            until(lambda: not app._data_running)
+            self.assertIn("Chat exported", app.data_status.cget("text"))
+        self.assertEqual(MemoryStore(restored).list_tasks(), store.list_tasks())
+        self.assertIn("YURI conversation", transcript.read_text(encoding="utf-8"))
+        self.assertEqual(app.store.database_path, settings.database_path)
+        app._select_tab(5)
+
         app.images.prompt.insert("1.0", "A test image")
         with patch("yuri.image_panel.generate_image", side_effect=ImageGenerationError("Offline fixture")):
             app.images._generate()
