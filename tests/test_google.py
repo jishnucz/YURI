@@ -116,6 +116,7 @@ class GoogleServicesTests(unittest.TestCase):
                 calendar_events=("09:30 AM: Team sync", "All day: Public holiday"),
                 unread_emails=("Meeting updated - from manager@example.test",),
                 order_emails=("Your order shipped - from store@example.test",),
+                order_message_ids=("order",),
             ),
         )
         self.assertEqual(

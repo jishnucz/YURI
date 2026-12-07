@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from yuri.integrations.google import GoogleDailyUpdates, GoogleIntegrationError, GoogleServices
 from yuri.memory.store import MemoryStore, Reminder
+from yuri.monitor import delivery_notice, delivery_source
 
 
 @dataclass(frozen=True)
@@ -106,6 +107,13 @@ def build_daily_briefing(
                 "Check the YURI log for details."
             )
         else:
+            if updates.order_message_ids:
+                dismissed = store.dismissed_delivery_keys()
+                source = delivery_source(google_services)
+                updates = replace(updates, order_emails=tuple(
+                    summary for message_id, summary in zip(updates.order_message_ids, updates.order_emails, strict=True)
+                    if not delivery_notice(message_id, summary, source).keys & dismissed
+                ))
             lines.extend(_google_briefing_lines(updates))
             for count, noun in (
                 (len(updates.calendar_events), "calendar event"),

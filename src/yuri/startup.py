@@ -25,7 +25,7 @@ def install_startup() -> str:
     pythonw = Path(sys.executable).with_name("pythonw.exe")
     if not pythonw.is_file():
         raise RuntimeError(f"Windowed Python executable was not found: {pythonw}")
-    command = subprocess.list2cmdline([str(pythonw), "-m", "yuri.gui"])
+    command = subprocess.list2cmdline([str(pythonw), "-m", "yuri.gui", "--background"])
     with winreg.CreateKeyEx(
         winreg.HKEY_CURRENT_USER,
         _RUN_KEY,

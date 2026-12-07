@@ -38,6 +38,7 @@ class GoogleDailyUpdates:
     calendar_events: tuple[str, ...]
     unread_emails: tuple[str, ...]
     order_emails: tuple[str, ...]
+    order_message_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -169,7 +170,7 @@ class GoogleServices:
             unread_emails = self._email_subjects(
                 f"is:unread after:{after}", limit=5
             )
-            order_emails = self._email_subjects(
+            order_messages = self._email_headers(
                 f"after:{after} {{order shipped delivery delivered purchase receipt}}",
                 limit=5,
             )
@@ -180,7 +181,8 @@ class GoogleServices:
         return GoogleDailyUpdates(
             calendar_events=tuple(calendar_events),
             unread_emails=tuple(unread_emails),
-            order_emails=tuple(order_emails),
+            order_emails=tuple(summary for _, summary in order_messages),
+            order_message_ids=tuple(message_id for message_id, _ in order_messages),
         )
 
     def upcoming_events(

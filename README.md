@@ -24,7 +24,7 @@ model after startup. `YURI_MODEL`, `OLLAMA_BASE_URL` (loopback HTTP), and
 
 Use `.\.venv\Scripts\pythonw.exe -m yuri.gui` to launch without a terminal.
 `--install-shortcut` creates a desktop shortcut and `--install-startup`
-registers YURI for Windows sign-in. The same CLI accepts `--startup-status`
+registers YURI to start minimized at Windows sign-in. The same CLI accepts `--startup-status`
 and `--remove-startup`. A second launch raises the existing window.
 `--doctor` or **Connections → Run diagnostics** checks the local setup.
 It reports whether cloud chat is configured without sending a model request.
@@ -62,6 +62,8 @@ Try these by voice or in Chat:
 | `Set a timer for 30 seconds` | Schedules a desktop alert while YURI is open. |
 | `Show my reminders` | Lists reminders with IDs you can use in commands such as `complete reminder 2`. |
 | `Remember that I prefer morning meetings` | Saves an explicit memory. |
+| `Are any packages coming today?` | Checks recent shipping email headers for a current delivery estimate. |
+| `I received the Woven Whale package` | Stops YURI's reminders for the matching shipment. |
 
 The Tasks tab also offers repeat and snooze controls. Completing a repeating
 reminder stops its future alerts. When YURI reopens after a missed occurrence,
@@ -70,6 +72,11 @@ You can also snooze a reminder while a terminal voice session reads its
 startup briefing. The reminder stays pending at the new time.
 
 `daily briefing`, `status report`, `next meeting` and `help` also work.
+After a delivery check, you can say “I received that package.” YURI asks for
+the shop or item if several shipments match. It saves the dismissal on this
+computer and skips the same notices and recognized order references in its
+delivery updates. Gmail stays read-only. A shipping notice without an estimate
+does not establish an arrival date.
 The assistant has built-in commands for
 opening allowlisted apps and browser links, volume, weather, RSS news and
 Wikipedia. `search for <topic>` opens a browser search.
@@ -82,8 +89,12 @@ Windows environment before launching YURI.
 
 ### Voice
 
-The desktop app gives a spoken briefing at launch, then listens for **Hey
-Yuri**. Use **Talk** for push-to-talk. YURI pauses wake listening while Talk owns
+When opened normally, the desktop app gives a spoken briefing, then listens
+for **Hey Yuri**. At sign-in it starts listening from the taskbar. Closing the
+window with **X** while listening minimizes it. Say **Hey Yuri** to bring it
+forward. Use **Quit YURI** to exit the app and stop the listener. Wake listening
+requires Windows to be awake and your session to be signed in. Use **Talk** for
+push-to-talk. YURI pauses wake listening while Talk owns
 the microphone and resumes after the spoken reply. **Stop listening** turns
 off wake listening for the session, and **Stop speech** interrupts playback.
 Ctrl+Alt+Y summons the window. Set `YURI_START_LISTENING=off` to start without

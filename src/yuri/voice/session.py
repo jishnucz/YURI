@@ -45,6 +45,7 @@ class VoiceSession:
         user_name: str = "",
         on_turn: Callable[[str], bool] | None = None,
         handle_reminders: bool = True,
+        on_wake: Callable[[], None] | None = None,
     ) -> None:
         self.assistant = assistant
         self.speech = speech
@@ -60,6 +61,7 @@ class VoiceSession:
         self.user_name = user_name
         self.on_turn = on_turn
         self.handle_reminders = handle_reminders
+        self.on_wake = on_wake
 
     def run_wake_word(self, conversation_id: int) -> None:
         self._speak_startup_briefing()
@@ -83,6 +85,8 @@ class VoiceSession:
         if self.speech.wait_for_wake_phrase(self.wake_phrase):
             if self.stop_event.is_set():
                 return False
+            if self.on_wake is not None:
+                self.on_wake()
             # "Hey Yuri, what's the weather?" in one breath is answered directly.
             take = getattr(self.speech, "take_pending_command", None)
             command = take() if take else None

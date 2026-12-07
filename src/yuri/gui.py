@@ -138,6 +138,8 @@ class YuriDesktopApp:
         root: tk.Tk,
         settings: Settings,
         store: MemoryStore | None = None,
+        *,
+        background: bool = False,
     ) -> None:
         self.root = root
         self.settings = settings
@@ -177,7 +179,7 @@ class YuriDesktopApp:
         self._online: bool | None = None  # None until the first network probe
         self._online_update_sent = False
         self._model_warmed = False
-        self._watcher = Watcher()
+        self._watcher = Watcher(store=self.store)
         self._task_ids: list[int] = []
         self._reminder_ids: list[int] = []
         self._memory_ids: list[int] = []
@@ -188,14 +190,16 @@ class YuriDesktopApp:
         self._refresh_today()
         self._refresh_memories()
         self.root.after(1000, self._tick)
-        self.root.protocol("WM_DELETE_WINDOW", self.close)
+        self.root.protocol("WM_DELETE_WINDOW", self._close_window)
         self.root.after(100, self._drain_events)
         self.root.after(150, self._check_model)
         self.root.after(250, self._refresh_google_status)
         self.root.after(300, self._check_network)
         self.root.after(8000, self._check_google_alerts)
         Thread(target=self._hotkey_worker, daemon=True).start()
-        self.root.after(500, self._start_voice_session)
+        if background:
+            self.root.iconify()
+        self.root.after(500, self._start_voice_session, not background)
 
     def _configure_window(self) -> None:
         self.root.title(_WINDOW_TITLE)
@@ -360,6 +364,8 @@ class YuriDesktopApp:
         self.voice_button.grid(row=0, column=0, sticky="ew")
         ttk.Button(controls, text="Stop speech", command=self._stop_speaking).grid(
             row=1, column=0, sticky="ew", pady=(5, 0))
+        ttk.Button(controls, text="Quit YURI", command=self.close, style="Chip.TButton").grid(
+            row=2, column=0, sticky="ew", pady=(5, 0))
         self.root.bind("<Escape>", self._escape)
 
         ttk.Separator(hud).grid(row=6, column=0, sticky="ew", pady=16)
@@ -2044,6 +2050,7 @@ class YuriDesktopApp:
                 user_name=user_name(),
                 on_turn=lambda text: self._desktop_voice_turn(text, stop_event),
                 handle_reminders=False,
+                on_wake=lambda: self._events.put(("wake_detected", stop_event)),
             )
             session.run_wake_word(self.conversation_id)
         except (
@@ -2258,8 +2265,9 @@ class YuriDesktopApp:
                     self._weather_sky.configure(text=str(value))
                 elif kind == "summon":
                     self._summon()
-                    self._select_tab(0)
                     self.message_entry.focus_force()
+                elif kind == "wake_detected" and value is self._voice_stop_event and not value.is_set():
+                    self._summon()
                 elif kind == "alert":
                     self.root.bell()
                     self._summon()
@@ -2269,6 +2277,12 @@ class YuriDesktopApp:
         finally:
             if not self._say_closing.is_set():
                 self.root.after(100 if self._events.empty() else 10, self._drain_events)
+
+    def _close_window(self) -> None:
+        if self._wake_enabled:
+            self.root.iconify()
+        else:
+            self.close()
 
     def close(self) -> None:
         self._wake_enabled = False
@@ -2294,20 +2308,32 @@ def _already_running() -> bool:
         return False
     import ctypes
 
-    _instance_mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\YURI-desktop")
+    from ctypes import wintypes
+
+    create_mutex = ctypes.windll.kernel32.CreateMutexW
+    create_mutex.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)
+    create_mutex.restype = wintypes.HANDLE
+    _instance_mutex = create_mutex(None, False, "Local\\YURI-desktop")
     return ctypes.windll.kernel32.GetLastError() == 183  # ERROR_ALREADY_EXISTS
 
 
 def _show_existing_window() -> None:
     import ctypes
+    from ctypes import wintypes
 
-    hwnd = ctypes.windll.user32.FindWindowW(None, _WINDOW_TITLE)
+    user32 = ctypes.windll.user32
+    user32.FindWindowW.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR)
+    user32.FindWindowW.restype = wintypes.HWND
+    hwnd = user32.FindWindowW(None, _WINDOW_TITLE)
     if hwnd:
-        ctypes.windll.user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-        ctypes.windll.user32.SetForegroundWindow(hwnd)
+        user32.ShowWindow.argtypes = (wintypes.HWND, ctypes.c_int)
+        user32.SetForegroundWindow.argtypes = (wintypes.HWND,)
+        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        user32.SetForegroundWindow(hwnd)
 
 
 def main() -> None:
+    background = "--background" in sys.argv[1:]
     log_dir = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Yuri"
     log_dir.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(
@@ -2327,14 +2353,15 @@ def main() -> None:
     if _already_running():
         # A second copy would fight the first for the microphone; show the first instead.
         logging.info("YURI is already running; bringing its window forward.")
-        _show_existing_window()
+        if not background:
+            _show_existing_window()
         return
     logging.info("YURI starting.")
     root = tk.Tk()
     root.report_callback_exception = lambda *exc: logging.error("UI action failed", exc_info=exc)
     try:
         settings = Settings.from_env()
-        YuriDesktopApp(root, settings)
+        YuriDesktopApp(root, settings, background=background)
     except Exception as exc:  # top-level boundary: log and tell the user instead of vanishing
         logging.exception("YURI desktop could not start.")
         messagebox.showerror(

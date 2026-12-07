@@ -58,7 +58,8 @@ class DesktopSmokeTests(unittest.TestCase):
         errors = []
         root.report_callback_exception = lambda *_error: errors.append(_error[1])
         with patch("yuri.gui.ApiClient.load", return_value=None), patch.multiple(
-            YuriDesktopApp, _start_voice_session=lambda self: None, _hotkey_worker=lambda self: None,
+            YuriDesktopApp, _start_voice_session=lambda self, announce_briefing=True: None,
+            _hotkey_worker=lambda self: None,
             _check_google_alerts=lambda self: None,
             _refresh_google_status=lambda self: self._events.put(("google_status", "Not connected")),
             _check_network=lambda self: self._network_changed(False),
@@ -79,6 +80,17 @@ class DesktopSmokeTests(unittest.TestCase):
 
         root.update()
         self.assertEqual(app.notebook.index(app.notebook.select()), 0)
+        app._wake_enabled = True
+        wake_session = Event()
+        app._voice_stop_event = wake_session
+        app._close_window()
+        until(lambda: root.state() == "iconic")
+        app._events.put(("wake_detected", Event()))
+        until(app._events.empty)
+        self.assertEqual(root.state(), "iconic")
+        app._events.put(("wake_detected", wake_session))
+        until(lambda: root.state() == "normal")
+        app._wake_enabled = False
         self.assertIn("archive keyword", app.transcript.get("1.0", "end"))
         app._new_conversation()
         self.assertIn("How can I help today?", app.transcript.get("1.0", "end"))

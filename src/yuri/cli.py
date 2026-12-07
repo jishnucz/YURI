@@ -89,7 +89,7 @@ def main(argv: list[str] | None = None) -> None:
     voice_modes.add_argument(
         "--install-startup",
         action="store_true",
-        help="Open the YURI desktop window automatically when you sign in to Windows.",
+        help="Start YURI minimized when you sign in to Windows.",
     )
     voice_modes.add_argument(
         "--doctor",
@@ -139,7 +139,7 @@ def main(argv: list[str] | None = None) -> None:
             logging.error("Could not register Windows startup: %s", exc)
             print(f"Could not register Windows startup: {exc}", file=sys.stderr)
             return
-        print("YURI will open its desktop window when you sign in to Windows.")
+        print("YURI will start minimized when you sign in to Windows.")
         print(f"Startup command: {command}")
         return
     if arguments.doctor:

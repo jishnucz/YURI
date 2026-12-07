@@ -229,13 +229,16 @@ class QuickServices:
             if e.start.date() == local_now.date() or e.all_day
         ]
         after = int(midnight.timestamp())
+        unread = self.recent_messages(f"is:unread after:{after}", 5)
+        orders = self.recent_messages(f"after:{after} {PACKAGE_QUERY}", 5)
         return GoogleDailyUpdates(
             calendar_events=tuple(
                 f"All day: {e.title}" if e.all_day else f"{e.start:%I:%M %p}: {e.title}"
                 for e in events
             ),
-            unread_emails=tuple(s for _id, s in self.recent_messages(f"is:unread after:{after}", 5)),
-            order_emails=tuple(s for _id, s in self.recent_messages(f"after:{after} {PACKAGE_QUERY}", 5)),
+            unread_emails=tuple(summary for _, summary in unread),
+            order_emails=tuple(summary for _, summary in orders),
+            order_message_ids=tuple(message_id for message_id, _ in orders),
         )
 
 

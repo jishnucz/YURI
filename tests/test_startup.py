@@ -31,7 +31,7 @@ class StartupTests(unittest.TestCase):
                 command = startup.install_startup()
 
         self.assertEqual(
-            command, r'"C:\YURI Assistant\pythonw.exe" -m yuri.gui'
+            command, r'"C:\YURI Assistant\pythonw.exe" -m yuri.gui --background'
         )
         self.winreg.SetValueEx.assert_called_once_with(
             key.__enter__.return_value,

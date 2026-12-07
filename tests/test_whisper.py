@@ -101,10 +101,10 @@ class WhisperSpeechTests(unittest.TestCase):
 
 class LooseCommandTests(unittest.TestCase):
     @mock.patch("yuri.skills.google_summary", return_value="inbox")
-    @mock.patch("yuri.skills.packages", return_value="parcels")
-    def test_loose_phrasing_reaches_commands_but_writing_does_not(self, _p, _g) -> None:
+    @mock.patch("yuri.skills.load_services", return_value=None)
+    def test_loose_phrasing_reaches_commands_but_writing_does_not(self, _load, _g) -> None:
         self.assertEqual(run_skill("do I have any new mails?", None), "inbox")
-        self.assertEqual(run_skill("is my parcel coming", None), "parcels")
+        self.assertIn("shipping emails", run_skill("is my parcel coming", None))
         self.assertIsNone(run_skill("write an email to my boss", None))
         self.assertIsNone(run_skill("explain how email works", None))
 

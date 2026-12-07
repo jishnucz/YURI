@@ -144,8 +144,20 @@ class MemoryStore:
                     pattern TEXT NOT NULL,
                     local_time TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS dismissed_deliveries (
+                    notice_key TEXT PRIMARY KEY
+                );
                 """
             )
+
+    def dismissed_delivery_keys(self) -> set[str]:
+        with self._connection() as connection:
+            return {row[0] for row in connection.execute("SELECT notice_key FROM dismissed_deliveries")}
+
+    def dismiss_delivery(self, notice_keys: Iterable[str]) -> None:
+        with self._connection() as connection:
+            connection.executemany("INSERT OR IGNORE INTO dismissed_deliveries VALUES (?)",
+                                   ((key,) for key in notice_keys))
 
     def create_task(self, title: str, due_on: str | None = None) -> int:
         normalized = title.strip()

@@ -143,6 +143,15 @@ class WindowsSpeechTests(unittest.TestCase):
 
 
 class VoiceSessionTests(unittest.TestCase):
+    def test_wake_notification_precedes_greeting_and_dispatch(self) -> None:
+        speech = FakeSpeech("stop listening")
+        stages = []
+        speech.speak = lambda _text: stages.append("greeting")
+        session = VoiceSession(FakeAssistant(), speech, "Hey Yuri", on_status=lambda _: None,
+                               on_wake=lambda: stages.append("wake"))
+        self.assertFalse(session._wake_cycle(1))
+        self.assertEqual(stages, ["wake", "greeting"])
+
     def test_wake_mode_exits_when_stop_event_is_set(self) -> None:
         assistant = FakeAssistant()
         speech = FakeSpeech(None)

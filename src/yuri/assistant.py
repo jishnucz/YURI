@@ -14,6 +14,7 @@ from yuri.ai.hermes import HermesClient
 from yuri.ai.ollama import OllamaClient, OllamaError
 from yuri.ai.reply import ReplyControl
 from yuri.config import Settings
+from yuri.delivery_commands import DeliveryContext
 from yuri.integrations.google import GoogleIntegrationError
 from yuri.memory.store import MemoryStore
 from yuri.profile import user_name
@@ -66,6 +67,8 @@ class Assistant:
         self.last_model = getattr(self.client, "model", "local")
         self.cloud_error: str | None = None  # why the cloud model was last refused
         self._cloud_retry_at = 0.0
+        self._delivery_conversation: int | None = None
+        self._delivery_context = DeliveryContext()
 
     def reset_cloud(self) -> None:
         """Forget the chosen online model (after the API settings change)."""
@@ -114,7 +117,10 @@ class Assistant:
         if not prompt:
             raise ValueError("Message cannot be empty.")
 
-        skill_reply = run_skill(prompt, self.store)
+        if conversation_id != self._delivery_conversation:
+            self._delivery_conversation = conversation_id
+            self._delivery_context = DeliveryContext()
+        skill_reply = run_skill(prompt, self.store, delivery_context=self._delivery_context)
         if skill_reply is not None:
             self.last_model = "YURI built-in commands"
             control.source = self.last_model

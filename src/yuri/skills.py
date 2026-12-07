@@ -19,8 +19,8 @@ from urllib.request import Request, urlopen
 from xml.etree import ElementTree
 
 from yuri import network
+from yuri.delivery_commands import DeliveryContext, run_delivery_command
 from yuri.integrations.google import (
-    PACKAGE_QUERY,
     CalendarEvent,
     GoogleIntegrationError,
 )
@@ -82,7 +82,7 @@ HELP_TEXT = (
     "'remind me to <thing> tomorrow at 9 AM', 'remind me in 10 minutes to <thing>', "
     "'set a timer for 5 minutes', 'remember that <fact>', 'what do you remember', "
     "'check my email', 'my calendar', 'calendar tomorrow', 'next meeting', "
-    "'join meeting', 'any packages', and 'daily briefing'."
+    "'join meeting', 'any packages arriving today', 'mark <shop> package received', and 'daily briefing'."
 )
 
 _PREFIX = re.compile(
@@ -395,24 +395,6 @@ def join_meeting() -> str:
     return f"Opening the call for {event.title}."
 
 
-def packages() -> str:
-    try:
-        items = _google().recent_messages(f"newer_than:10d {PACKAGE_QUERY}", limit=15)
-    except GoogleIntegrationError as exc:
-        return str(exc) if str(exc) == _NOT_CONNECTED else f"Google is unavailable right now: {exc}"
-    from yuri.monitor import track_parcels  # monitor imports skills' neighbours; avoid a cycle
-
-    parcels = track_parcels(summary for _id, summary in items)
-    coming = [p for p in parcels if p["status"] != "Delivered"]
-    if not parcels:
-        return "No shipping or delivery emails in the last ten days."
-    if not coming:
-        return "Everything you ordered recently has been delivered."
-    lines = [f"{p['shop']}{' (' + p['item'] + ')' if p['item'] else ''}: {p['status'].lower()}" for p in coming]
-    count = f"{len(coming)} order{'s' if len(coming) != 1 else ''}"
-    return f"{count} on the way. " + "; ".join(lines) + "."
-
-
 def google_summary(want_calendar: bool) -> str:
     try:
         services = load_services()
@@ -540,10 +522,6 @@ COMMANDS = [
      r"^(?:any |do i have (?:any )?)?(?:upcoming )?meetings(?: today| this week)?$|^upcoming meetings$",
      lambda m, s: meetings()),
     (r"^join (?:the |my )?(?:meeting|call)$", lambda m, s: join_meeting()),
-    (r"^(?:any |check |track )?(?:my )?(?:packages?|parcels?|deliver(?:y|ies)|orders?|shipments?)"
-     r"(?: coming| status| today| arriving)?$|^where(?:'s| is) my (?:package|parcel|order)$|"
-     r"^(?:is|are) (?:any|my) (?:packages?|parcels?|orders?) (?:coming|arriving)(?: today)?$",
-     lambda m, s: packages()),
     (r"^(?:what(?:'s| is) on )?(?:my )?(?:calendar|schedule|agenda)(?: today)?$",
      lambda m, s: google_summary(want_calendar=True)),
     (r"^play (?P<q>.+?)(?: on youtube)?$", lambda m, s: (
@@ -569,8 +547,6 @@ COMMANDS = [(re.compile(pattern, re.IGNORECASE), action) for pattern, action in 
 # Only used for <= 8 words, and never when the user wants to write/send something.
 _KEYWORD_INTENTS: list[tuple[set[str], Any]] = [
     ({"email", "emails", "mail", "mails", "inbox", "gmail"}, lambda: google_summary(want_calendar=False)),
-    ({"package", "packages", "parcel", "parcels", "delivery", "deliveries", "shipment", "courier"},
-     lambda: packages()),
     ({"meeting", "meetings", "calendar", "schedule", "agenda", "appointment", "appointments"},
      lambda: meetings()),
     ({"weather", "temperature", "forecast", "raining", "rain"}, lambda: weather()),
@@ -593,11 +569,13 @@ def _keyword_intent(cleaned: str) -> str | None:
     return None
 
 
-def run_skill(text: str, store: MemoryStore) -> str | None:
+def run_skill(text: str, store: MemoryStore | None, *, delivery_context: DeliveryContext | None = None) -> str | None:
     """Run a built-in command and return YURI's reply, or None to defer to the LLM."""
     cleaned = _clean(text)
     try:
         if reply := run_work_command(cleaned, store):
+            return reply
+        if reply := run_delivery_command(cleaned, store, _google, delivery_context):
             return reply
         for pattern, action in COMMANDS:
             match = pattern.match(cleaned)
