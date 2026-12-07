@@ -43,8 +43,10 @@ class FakeStore:
         self.due = []
         self.notified: list[int] = []
 
-    def due_reminders(self, limit: int = 1):
-        return self.due[:limit]
+    def claim_due_reminders(self, limit: int = 1):
+        claimed = self.due[:limit]
+        self.mark_reminders_notified(item.id for item in claimed)
+        return claimed
 
     def mark_reminders_notified(self, reminder_ids):
         ids = tuple(reminder_ids)

@@ -11,6 +11,8 @@ import subprocess
 import threading
 from pathlib import Path
 
+from yuri.voice.recognition import WakePreview
+
 
 _POWERSHELL_SCRIPT = r"""
 $ErrorActionPreference = 'Stop'
@@ -306,6 +308,9 @@ class WindowsSpeech:
             process.kill()
 
     def wait_for_wake_phrase(self, phrase: str, timeout_seconds: int = 5) -> bool:
+        return self.check_wake_phrase(phrase, timeout_seconds).matched
+
+    def check_wake_phrase(self, phrase: str, timeout_seconds: int = 5) -> WakePreview:
         result = self._run(
             {
                 "action": "wake",
@@ -316,7 +321,8 @@ class WindowsSpeech:
             timeout_seconds + 15,
         )
         text = result.get("text")
-        return isinstance(text, str) and text.casefold() == phrase.casefold()
+        transcript = text if isinstance(text, str) else ""
+        return WakePreview(bool(transcript and transcript.casefold() == phrase.casefold()), transcript)
 
     def listen(self) -> str | None:
         result = self._run(

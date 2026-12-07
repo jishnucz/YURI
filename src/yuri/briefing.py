@@ -118,6 +118,7 @@ def build_daily_briefing(
     due_reminder_ids = tuple(
         reminder.id
         for reminder in store.due_reminders(local_now, limit=1000)
+        if reminder.repeat is None
     )
     if spoken_counts:
         summary = ", ".join(spoken_counts[:-1]) + (" and " if len(spoken_counts) > 1 else "")

@@ -13,12 +13,12 @@ import tkinter as tk
 import weakref
 import webbrowser
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 from threading import Event, Thread
 from tkinter import filedialog, messagebox, ttk
-from typing import Any
+from typing import Any, Literal
 
 from yuri import network, skills
 from yuri.ai.api import PROVIDERS, ApiClient
@@ -34,7 +34,9 @@ from yuri.memory.store import MemoryStore
 from yuri.monitor import Watcher, split_sender
 from yuri.voice.session import VoiceSession, split_sentences
 from yuri.voice.listener import make_listener
+from yuri.voice.recognition import WakePreview
 from yuri.profile import user_name
+from yuri.reminder_schedule import ReminderSchedule, WEEKDAYS
 from yuri.voice.windows_speech import WindowsSpeech, WindowsSpeechError
 
 _BACKGROUND = "#080e18"
@@ -160,7 +162,7 @@ class YuriDesktopApp:
         self._announcements: queue.Queue[str] = queue.Queue()
         self._speakers: weakref.WeakSet[Any] = weakref.WeakSet()  # for Stop
         self._ptt_busy = False
-        self._ptt_preview = False
+        self._ptt_diagnostic: Literal["microphone", "wake"] | None = None
         self._ptt_stop: Event | None = None
         self._ptt_listener: Any = None
         self._ptt_reply: _VoiceTurn | None = None
@@ -479,11 +481,11 @@ class YuriDesktopApp:
 
     def _fire_due_reminders(self) -> None:
         """Alert when a reminder falls due, even while the assistant is working."""
-        due = self.store.due_reminders(limit=5)
+        due = self.store.claim_due_reminders(limit=5)
         if not due:
             return
-        self.store.mark_reminders_notified([reminder.id for reminder in due])
-        text = " ".join(f"Reminder: {reminder.title}." for reminder in due)
+        text = " ".join(f"Reminder {reminder.id}. {reminder.title}." for reminder in due)
+        self._refresh_today()
         self._summon()
         self.root.bell()
         self._announce(text)
@@ -905,15 +907,17 @@ class YuriDesktopApp:
         (widget.tk_focusNext() if forward else widget.tk_focusPrev()).focus_set()
         return "break"
 
-    def _push_to_talk(self, *, preview_only: bool = False) -> None:
+    def _push_to_talk(self, *, diagnostic: Literal["microphone", "wake"] | None = None) -> None:
         if self._ptt_busy or self._chat_control is not None:
+            if diagnostic:
+                self.voice_test_label.configure(text="Wait for the current turn to finish.")
             return
         self._ptt_busy = True
-        self._ptt_preview = preview_only
+        self._ptt_diagnostic = diagnostic
         self._ptt_stop = Event()
         self._stop_speaking()
         self.mic_button.configure(text="Starting mic…", state="disabled")
-        if preview_only:
+        if diagnostic:
             self.voice_test_label.configure(text="Opening the microphone…")
         if self._voice_thread is not None:
             self._stop_wake_worker()
@@ -939,7 +943,10 @@ class YuriDesktopApp:
                 heard = None
             else:
                 self._events.put(("ptt_listening", None))
-                heard = listener.listen()
+                if self._ptt_diagnostic == "wake":
+                    heard = listener.check_wake_phrase(self.settings.wake_phrase, self.settings.speech_timeout_seconds)
+                else:
+                    heard = listener.listen()
         except WindowsSpeechError as exc:
             result = None, str(exc)
         else:
@@ -949,27 +956,37 @@ class YuriDesktopApp:
             self._ptt_listener = None
         self._events.put(("ptt_complete", (None, "") if stop.is_set() else result))
 
-    def _finish_ptt(self, heard: str | None, error: str = "") -> None:
+    def _finish_ptt(self, heard: str | WakePreview | None, error: str = "") -> None:
         cancelled = self._ptt_stop is not None and self._ptt_stop.is_set()
         self._ptt_stop = None
         self._ptt_busy = False
-        preview_only, self._ptt_preview = self._ptt_preview, False
+        diagnostic, self._ptt_diagnostic = self._ptt_diagnostic, None
         self.mic_button.configure(text="Talk")
         self._set_chat_controls(self._chat_control is not None)
         if self._chat_control is None:
             self._set_state(self._idle_state())
-        if preview_only:
+        if diagnostic:
             if error:
                 text = f"Microphone problem. {error}"
             elif cancelled:
-                text = "Microphone test cancelled."
+                text = "Voice test cancelled."
+            elif isinstance(heard, WakePreview):
+                if heard.matched:
+                    text = f"Wake phrase matched: {self.settings.wake_phrase}."
+                    if heard.command:
+                        text += f" Command heard: {_short(heard.command, 220)}"
+                elif heard.transcript:
+                    text = f"Wake phrase did not match. Heard: {_short(heard.transcript, 220)}"
+                else:
+                    text = "Wake phrase did not match. Use Test microphone to check the input."
             else:
-                text = f"Heard: {_short(heard, 280)}" if heard else "No speech heard. Try speaking closer to the microphone."
+                text = (f"Heard: {_short(heard, 280)}" if isinstance(heard, str) and heard
+                        else "No speech heard. Try speaking closer to the microphone.")
             self.voice_test_label.configure(text=text)
             self._resume_wake()
             return
         turn = _VoiceTurn()
-        if not cancelled and heard and self._start_chat(heard, speak=True, voice_turn=turn):
+        if not cancelled and isinstance(heard, str) and heard and self._start_chat(heard, speak=True, voice_turn=turn):
             self._ptt_reply = turn
             self._resume_wake()
             return
@@ -1128,7 +1145,7 @@ class YuriDesktopApp:
 
     def _build_reminder_controls(self, parent: ttk.Frame) -> None:
         parent.columnconfigure(0, weight=1)
-        parent.rowconfigure(4, weight=1)
+        parent.rowconfigure(5, weight=1)
         ttk.Label(parent, text="Reminders", style="Panel.TLabel", foreground=_CYAN, font=(_HUD_FONT, 12)).grid(
             row=0, column=0, sticky="w"
         )
@@ -1144,8 +1161,17 @@ class YuriDesktopApp:
         self.reminder_time_entry.insert(0, "YYYY-MM-DD HH:MM")
         self.reminder_time_entry.grid(row=0, column=0, sticky="ew", padx=(0, 5))
         ttk.Button(reminder_form, text="Add", command=self._add_reminder).grid(
-            row=0, column=1
+            row=0, column=1,
         )
+        recurrence = ttk.Frame(parent, style="Panel.TFrame")
+        recurrence.grid(row=4, column=0, sticky="ew", pady=(0, 6))
+        ttk.Label(recurrence, text="Repeat", style="PanelMuted.TLabel").pack(side="left", padx=(0, 6))
+        self.reminder_repeat = ttk.Combobox(
+            recurrence, state="readonly", values=("Once", "Every day", "Weekdays", "Weekly (start day)"),
+            width=23,
+        )
+        self.reminder_repeat.current(0)
+        self.reminder_repeat.pack(side="left", fill="x", expand=True)
         self.reminder_list = tk.Listbox(
             parent,
             background=_PANEL,
@@ -1157,13 +1183,17 @@ class YuriDesktopApp:
             highlightcolor=_CYAN,
             height=5,
             font=("Segoe UI", 9),
+            exportselection=False,
         )
-        self.reminder_list.grid(row=4, column=0, sticky="nsew")
+        self.reminder_list.grid(row=5, column=0, sticky="nsew")
+        actions = ttk.Frame(parent, style="Panel.TFrame")
+        actions.grid(row=6, column=0, sticky="e", pady=(6, 0))
+        ttk.Button(actions, text="Snooze 10 min", command=self._snooze_reminder).pack(side="left", padx=(0, 6))
         ttk.Button(
-            parent,
+            actions,
             text="Complete selected",
             command=self._complete_reminder,
-        ).grid(row=5, column=0, sticky="e", pady=(6, 0))
+        ).pack(side="left")
 
     def _build_memory_tab(self) -> None:
         tab = self.memory_tab
@@ -1318,9 +1348,10 @@ class YuriDesktopApp:
         hint(right, 10, f"{self.settings.speech_voice} · say “{self.settings.wake_phrase}”, "
                         "press Talk, or Ctrl+Alt+Y. Esc stops a reply or speech.")
         buttons(right, 11, ("Test speaker", self._test_voice, "TButton"),
-                ("Test microphone", lambda: self._push_to_talk(preview_only=True), "TButton"))
-        self.voice_test_label = hint(right, 12, "The microphone test shows what it hears.")
-        buttons(right, 13, ("Run diagnostics", self._run_diagnostics, "Accent.TButton"))
+                ("Test microphone", lambda: self._push_to_talk(diagnostic="microphone"), "TButton"))
+        buttons(right, 12, ("Test wake phrase", lambda: self._push_to_talk(diagnostic="wake"), "TButton"),
+                ("Run diagnostics", self._run_diagnostics, "Accent.TButton"))
+        self.voice_test_label = hint(right, 13, "Voice tests show what YURI heard.")
         ttk.Separator(right).grid(row=14, column=0, sticky="ew", pady=10)
         heading(right, 15, "Images")
         buttons(right, 16, ("Open Images", lambda: self._select_tab(5), "TButton"))
@@ -1664,13 +1695,16 @@ class YuriDesktopApp:
         self._today_work.configure(
             text=f"{len(tasks)} open {task_label} · {due} due by today · {upcoming} {reminder_label} through today"
         )
+        selected = self.reminder_list.curselection()
+        selected_id = self._reminder_ids[selected[0]] if selected else None
         self._reminder_ids = [reminder.id for reminder in reminders]
         self.reminder_list.delete(0, "end")
         for reminder in reminders:
             when = datetime.fromisoformat(reminder.remind_at).astimezone()
-            self.reminder_list.insert(
-                "end", f"[{reminder.id}] {when:%Y-%m-%d %H:%M} · {reminder.title}"
-            )
+            detail = f" · {reminder.repeat.label}" if reminder.repeat else ""
+            self.reminder_list.insert("end", f"[{reminder.id}] {when:%Y-%m-%d %H:%M} · {reminder.title}{detail}")
+        if selected_id in self._reminder_ids:
+            self.reminder_list.selection_set(self._reminder_ids.index(selected_id))
 
     def _add_task(self) -> None:
         title = self.task_title_entry.get().strip()
@@ -1697,13 +1731,23 @@ class YuriDesktopApp:
         title = self.reminder_title_entry.get().strip()
         try:
             remind_at = _parse_reminder_time(self.reminder_time_entry.get())
-            self.store.create_reminder(title, remind_at)
+            repeat = None
+            choice = self.reminder_repeat.current()
+            if choice > 0:
+                local_start = remind_at.astimezone()
+                patterns = ("day", "weekday", WEEKDAYS[local_start.weekday()])
+                repeat = ReminderSchedule(patterns[choice - 1], local_start.time().replace(microsecond=0))
+                now = datetime.now().astimezone()
+                if local_start <= now or not repeat.runs_on(local_start.date()):
+                    remind_at = repeat.next_after(max(now, local_start))
+            self.store.create_reminder(title, remind_at, repeat=repeat)
         except ValueError as exc:
             messagebox.showerror("Could not add reminder", str(exc), parent=self.root)
             return
         self.reminder_title_entry.delete(0, "end")
         self.reminder_time_entry.delete(0, "end")
         self.reminder_time_entry.insert(0, "YYYY-MM-DD HH:MM")
+        self.reminder_repeat.current(0)
         self._refresh_today()
 
     def _complete_reminder(self) -> None:
@@ -1712,6 +1756,17 @@ class YuriDesktopApp:
             messagebox.showinfo("Reminders", "Select a reminder first.", parent=self.root)
             return
         self.store.complete_reminder(self._reminder_ids[selected[0]])
+        self._refresh_today()
+
+    def _snooze_reminder(self) -> None:
+        selected = self.reminder_list.curselection()
+        if not selected:
+            messagebox.showinfo("Reminders", "Select a reminder first.", parent=self.root)
+            return
+        reminder_id = self._reminder_ids[selected[0]]
+        when = datetime.now(timezone.utc) + timedelta(minutes=10)
+        if self.store.snooze_reminder(reminder_id, when):
+            self._set_status(f"Reminder {reminder_id} snoozed for 10 minutes.")
         self._refresh_today()
 
     def _refresh_memories(self) -> None:
@@ -2109,8 +2164,10 @@ class YuriDesktopApp:
                     self._announce(str(value))
                 elif kind == "ptt_listening":
                     self.mic_button.configure(text="Listening…")
-                    if self._ptt_preview:
-                        self.voice_test_label.configure(text="Speak a short sentence now.")
+                    if self._ptt_diagnostic:
+                        instruction = (f"Say “{self.settings.wake_phrase}” followed by a short request."
+                                       if self._ptt_diagnostic == "wake" else "Speak a short sentence now.")
+                        self.voice_test_label.configure(text=instruction)
                         self._set_state("listening")
                     else:
                         self._set_status("Listening for your request…")

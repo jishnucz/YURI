@@ -53,9 +53,15 @@ Try these by voice or in Chat:
 | `Show my tasks today` | Lists overdue and due-today tasks with their IDs. |
 | `Complete task 3` | Completes that task. IDs one through twenty can also be spoken as words. |
 | `Remind me to stretch tomorrow at nine a.m.` | Schedules a reminder at a local time. |
+| `Remind me to stretch every weekday at 9 AM` | Sets a repeating reminder. Use every day, every weekday, or a named day of the week. |
+| `Snooze reminder 2 for 10 minutes` | Moves the next alert ten minutes from now. A repeating reminder keeps its usual schedule afterward. |
 | `Set a timer for 30 seconds` | Schedules a desktop alert while YURI is open. |
 | `Show my reminders` | Lists reminders with IDs you can use in commands such as `complete reminder 2`. |
 | `Remember that I prefer morning meetings` | Saves an explicit memory. |
+
+The Tasks tab also offers repeat and snooze controls. Completing a repeating
+reminder stops its future alerts. When YURI reopens after a missed occurrence,
+it gives one alert per due reminder and moves the next repeat forward.
 
 `daily briefing`, `status report`, `next meeting` and `help` also work.
 The assistant has built-in commands for
@@ -87,9 +93,11 @@ the same breath, such as “Hey Yuri, show my tasks.” The Windows recognizer
 listens for the wake phrase and the command in separate steps.
 
 Under **Connections → Voice**, **Test microphone** displays the words it
-recognized without running them or saving a chat message. **Test speaker**
-plays a sample, and **Run diagnostics** checks the appropriate recognizer with
-a synthetic audio fixture. Whisper uses the input device's native rate and
+recognized. **Test wake phrase** shows whether the configured wake phrase
+matched and, with Whisper, the command it heard in the same breath. Both tests
+keep commands out of chat and take no actions. **Test speaker** plays a
+sample, and **Run diagnostics** checks the recognizer with a synthetic audio
+fixture. Whisper uses the input device's native rate and
 resamples the utterance locally. Run `python -m sounddevice` to list devices
 and set `YURI_MIC_DEVICE` to a device number or name to override the default.
 
@@ -214,6 +222,10 @@ responses and local gallery saves. A live OpenAI request requires your own API
 project and uses its quota.
 
 ## Open-source design references
+
+[Source walkthrough and reproducible experiments](docs/assistant-design.md) traces
+the voice pipeline, offline command recognition, and repeating reminders in
+the reference projects and YURI.
 
 - **Hassil** compiles sentence templates with alternatives and named slots,
   then returns a recognized intent and typed values. An isolated trial

@@ -38,6 +38,16 @@ class WakeWordTests(unittest.TestCase):
 
 
 class WhisperSpeechTests(unittest.TestCase):
+    def test_wake_preview_returns_both_transcript_and_command_without_dispatch(self) -> None:
+        speech = WhisperSpeech(mock.Mock(), recorder=lambda **_kwargs: np.ones(1600, np.float32),
+                               transcriber=lambda _: "Hey Atlas. Complete task one.")
+        preview = speech.check_wake_phrase("Hey Atlas")
+        self.assertTrue(preview.matched)
+        self.assertIn("Hey Atlas", preview.transcript)
+        self.assertEqual(preview.command, "Complete task one")
+        self.assertIsNone(speech.take_pending_command())
+        self.assertFalse(speech.check_wake_phrase("Hey Yuri").matched)
+
     def test_activity_trigger_keeps_a_quiet_wake_phrase_before_the_command(self) -> None:
         def frame(level):
             return np.full(480, level, dtype=np.float32)

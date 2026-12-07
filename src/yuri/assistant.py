@@ -155,9 +155,10 @@ class Assistant:
                     local_time = datetime.fromisoformat(
                         reminder.remind_at
                     ).astimezone()
+                    repeat = f", {reminder.repeat.label}" if reminder.repeat else ""
                     work_lines.append(
                         f"- Reminder: {reminder.title} "
-                        f"(at {local_time:%Y-%m-%d %H:%M %Z})"
+                        f"(next alert {local_time:%Y-%m-%d %H:%M %Z}{repeat})"
                     )
             else:
                 work_lines.append("- No open reminders.")

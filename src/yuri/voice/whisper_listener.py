@@ -19,6 +19,7 @@ import numpy as np
 
 from yuri.voice.windows_speech import WindowsSpeech, WindowsSpeechError
 from yuri.voice.microphone import FRAME_SECONDS, Microphone, open_microphone, resample
+from yuri.voice.recognition import WakePreview
 
 SAMPLE_RATE = 16000
 # Words Whisper should expect; biases spelling of the wake word and commands.
@@ -154,16 +155,20 @@ class WhisperSpeech:
         return text or None
 
     def wait_for_wake_phrase(self, phrase: str, timeout_seconds: int = 5) -> bool:
-        self.pending_command = None
+        outcome = self.check_wake_phrase(phrase, timeout_seconds)
+        self.pending_command = outcome.command or None
+        return outcome.matched
+
+    def check_wake_phrase(self, phrase: str, timeout_seconds: int = 5) -> WakePreview:
         self.wake_phrase = phrase
         if self.cancel_event is not None and self.cancel_event.is_set():
-            return False
+            return WakePreview(False)
         audio = self._record(wait_seconds=timeout_seconds, max_seconds=8)
         if audio is None:
-            return False
-        heard, rest = match_wake(self._transcribe(audio), phrase)
-        self.pending_command = rest or None
-        return heard
+            return WakePreview(False)
+        text = self._clean(self._transcribe(audio))
+        heard, rest = match_wake(text, phrase)
+        return WakePreview(heard, text, rest)
 
     def take_pending_command(self) -> str | None:
         command, self.pending_command = self.pending_command, None

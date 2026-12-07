@@ -6,8 +6,10 @@ import sqlite3
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timezone
 from pathlib import Path
+
+from yuri.reminder_schedule import ReminderSchedule
 
 
 def _utc_now() -> str:
@@ -52,6 +54,29 @@ class Reminder:
     created_at: str
     notified_at: str | None
     completed_at: str | None
+    repeat: ReminderSchedule | None = None
+
+
+_REMINDER_ROWS = """
+    SELECT r.id, r.title, r.remind_at, r.created_at, r.notified_at, r.completed_at,
+           schedule.pattern, schedule.local_time
+    FROM reminders r
+    LEFT JOIN reminder_schedules schedule ON schedule.reminder_id = r.id
+"""
+
+
+def _read_reminder(row: sqlite3.Row) -> Reminder:
+    repeat = None
+    if row["pattern"] is not None:
+        repeat = ReminderSchedule(row["pattern"], time.fromisoformat(row["local_time"]))
+    return Reminder(row["id"], row["title"], row["remind_at"], row["created_at"],
+                    row["notified_at"], row["completed_at"], repeat)
+
+
+def _reminder_timestamp(value: datetime) -> str:
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("Reminder time must include a timezone.")
+    return value.astimezone(timezone.utc).replace(microsecond=0).isoformat()
 
 
 class MemoryStore:
@@ -114,6 +139,11 @@ class MemoryStore:
                 );
                 CREATE INDEX IF NOT EXISTS reminders_pending_due
                     ON reminders(completed_at, notified_at, remind_at);
+                CREATE TABLE IF NOT EXISTS reminder_schedules (
+                    reminder_id INTEGER PRIMARY KEY REFERENCES reminders(id),
+                    pattern TEXT NOT NULL,
+                    local_time TEXT NOT NULL
+                );
                 """
             )
 
@@ -171,17 +201,11 @@ class MemoryStore:
             )
             return cursor.rowcount > 0
 
-    def create_reminder(self, title: str, remind_at: datetime) -> int:
+    def create_reminder(self, title: str, remind_at: datetime, *, repeat: ReminderSchedule | None = None) -> int:
         normalized = title.strip()
         if not normalized:
             raise ValueError("Reminder title cannot be empty.")
-        if remind_at.tzinfo is None or remind_at.utcoffset() is None:
-            raise ValueError("Reminder time must include a timezone.")
-        stored_time = (
-            remind_at.astimezone(timezone.utc)
-            .replace(microsecond=0)
-            .isoformat()
-        )
+        stored_time = _reminder_timestamp(remind_at)
         with self._connection() as connection:
             cursor = connection.execute(
                 """
@@ -190,29 +214,22 @@ class MemoryStore:
                 """,
                 (normalized, stored_time, _utc_now()),
             )
-            return int(cursor.lastrowid)
+            reminder_id = int(cursor.lastrowid)
+            if repeat is not None:
+                connection.execute(
+                    "INSERT INTO reminder_schedules (reminder_id, pattern, local_time) VALUES (?, ?, ?)",
+                    (reminder_id, repeat.pattern, repeat.clock.isoformat()),
+                )
+            return reminder_id
 
     def list_reminders(self, include_completed: bool = False) -> list[Reminder]:
-        query = """
-            SELECT id, title, remind_at, created_at, notified_at, completed_at
-            FROM reminders
-        """
+        query = _REMINDER_ROWS
         if not include_completed:
             query += " WHERE completed_at IS NULL"
         query += " ORDER BY remind_at, id"
         with self._connection() as connection:
             rows = connection.execute(query).fetchall()
-        return [
-            Reminder(
-                id=int(row["id"]),
-                title=row["title"],
-                remind_at=row["remind_at"],
-                created_at=row["created_at"],
-                notified_at=row["notified_at"],
-                completed_at=row["completed_at"],
-            )
-            for row in rows
-        ]
+        return [_read_reminder(row) for row in rows]
 
     def reminders_through_today(self, now: datetime) -> list[Reminder]:
         if now.tzinfo is None or now.utcoffset() is None:
@@ -222,49 +239,48 @@ class MemoryStore:
         return [
             reminder
             for reminder in reminders
-            if datetime.fromisoformat(reminder.remind_at)
-            .astimezone(local_now.tzinfo)
-            .date()
-            <= local_now.date()
+            if datetime.fromisoformat(reminder.remind_at).astimezone().date() <= local_now.date()
         ]
 
     def due_reminders(
         self, now: datetime | None = None, limit: int = 1
     ) -> list[Reminder]:
-        check_time = now or datetime.now(timezone.utc)
-        if check_time.tzinfo is None or check_time.utcoffset() is None:
-            raise ValueError("Reminder check time must include a timezone.")
+        with self._connection() as connection:
+            return self._due_rows(connection, now or datetime.now(timezone.utc), limit)
+
+    @staticmethod
+    def _due_rows(connection: sqlite3.Connection, now: datetime, limit: int) -> list[Reminder]:
         if limit < 1:
             raise ValueError("Reminder query limit must be at least 1.")
-        cutoff = (
-            check_time.astimezone(timezone.utc)
-            .replace(microsecond=0)
-            .isoformat()
-        )
+        rows = connection.execute(
+            _REMINDER_ROWS + """
+                WHERE completed_at IS NULL AND notified_at IS NULL AND remind_at <= ?
+                ORDER BY remind_at, id LIMIT ?
+            """,
+            (_reminder_timestamp(now), limit),
+        ).fetchall()
+        return [_read_reminder(row) for row in rows]
+
+    def claim_due_reminders(self, now: datetime | None = None, limit: int = 1) -> list[Reminder]:
+        """Return each due occurrence to only one poller and rearm repeating reminders."""
+        check_time = now or datetime.now(timezone.utc)
+        claimed = []
         with self._connection() as connection:
-            rows = connection.execute(
-                """
-                SELECT id, title, remind_at, created_at, notified_at, completed_at
-                FROM reminders
-                WHERE completed_at IS NULL
-                    AND notified_at IS NULL
-                    AND remind_at <= ?
-                ORDER BY remind_at, id
-                LIMIT ?
-                """,
-                (cutoff, limit),
-            ).fetchall()
-        return [
-            Reminder(
-                id=int(row["id"]),
-                title=row["title"],
-                remind_at=row["remind_at"],
-                created_at=row["created_at"],
-                notified_at=row["notified_at"],
-                completed_at=row["completed_at"],
-            )
-            for row in rows
-        ]
+            for item in self._due_rows(connection, check_time, limit):
+                next_time, notified_at = item.remind_at, _reminder_timestamp(check_time)
+                if item.repeat is not None:
+                    next_time = _reminder_timestamp(item.repeat.next_after(check_time))
+                    notified_at = None
+                cursor = connection.execute(
+                    """
+                    UPDATE reminders SET remind_at = ?, notified_at = ?
+                    WHERE id = ? AND remind_at = ? AND notified_at IS NULL AND completed_at IS NULL
+                    """,
+                    (next_time, notified_at, item.id, item.remind_at),
+                )
+                if cursor.rowcount:
+                    claimed.append(item)
+        return claimed
 
     def mark_reminders_notified(self, reminder_ids: Iterable[int]) -> int:
         ids = tuple(reminder_ids)
@@ -278,10 +294,22 @@ class MemoryStore:
                 WHERE completed_at IS NULL
                     AND notified_at IS NULL
                     AND id IN ({placeholders})
+                    AND id NOT IN (SELECT reminder_id FROM reminder_schedules)
                 """,
                 (_utc_now(), *ids),
             )
             return cursor.rowcount
+
+    def snooze_reminder(self, reminder_id: int, remind_at: datetime) -> bool:
+        with self._connection() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE reminders SET remind_at = ?, notified_at = NULL
+                WHERE id = ? AND completed_at IS NULL
+                """,
+                (_reminder_timestamp(remind_at), reminder_id),
+            )
+            return cursor.rowcount > 0
 
     def complete_reminder(self, reminder_id: int) -> bool:
         with self._connection() as connection:

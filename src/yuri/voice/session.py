@@ -135,14 +135,13 @@ class VoiceSession:
             self._speak(self.announcements.get_nowait())
         if not self.handle_reminders:
             return
-        reminders = self.assistant.store.due_reminders(limit=1)
+        reminders = self.assistant.store.claim_due_reminders(limit=1)
         if not reminders:
             return
         reminder = reminders[0]
-        message = f"Reminder: {reminder.title}."
+        message = f"Reminder {reminder.id}. {reminder.title}."
         self.on_response(message)
         self.speech.speak(message)
-        self.assistant.store.mark_reminders_notified([reminder.id])
 
     def _greeting(self) -> str:
         name = self.user_name

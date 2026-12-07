@@ -1,4 +1,5 @@
 import io
+from datetime import datetime, timedelta
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -14,6 +15,7 @@ from yuri.ai.images import ImageGenerationError
 from yuri.config import Settings
 from yuri.gui import YuriDesktopApp, _parse_due_date, _parse_reminder_time
 from yuri.memory.store import MemoryStore
+from yuri.voice.recognition import WakePreview
 
 
 class ReminderInputTests(unittest.TestCase):
@@ -137,7 +139,7 @@ class DesktopSmokeTests(unittest.TestCase):
         with patch.object(app, "_listener", return_value=mic) as open_listener, patch.object(
             app, "_start_voice_session",
         ) as restart_wake:
-            app._push_to_talk(preview_only=True)
+            app._push_to_talk(diagnostic="microphone")
             self.assertTrue(wake_stop.is_set())
             open_listener.assert_not_called()
             app._events.put(("voice_stopped", wake_stop))
@@ -147,6 +149,34 @@ class DesktopSmokeTests(unittest.TestCase):
         self.assertIn("Heard: Add task", app.voice_test_label.cget("text"))
         self.assertEqual(len(store.list_tasks()), 1)
         app._wake_enabled = False
+
+        wake_preview = Mock()
+        wake_preview.check_wake_phrase.return_value = WakePreview(
+            True, "Hey Yuri. Add task preview only.", "Add task preview only",
+        )
+        previous_messages = store.conversation_messages(app.conversation_id)
+        with patch.object(app, "_listener", return_value=wake_preview):
+            app._push_to_talk(diagnostic="wake")
+            until(lambda: not app._ptt_busy)
+        wake_preview.check_wake_phrase.assert_called_once_with("Hey Yuri", settings.speech_timeout_seconds)
+        self.assertIn("Wake phrase matched", app.voice_test_label.cget("text"))
+        self.assertIn("Add task preview only", app.voice_test_label.cget("text"))
+        self.assertEqual(store.conversation_messages(app.conversation_id), previous_messages)
+        self.assertEqual(len(store.list_tasks()), 1)
+
+        tomorrow = datetime.now().astimezone() + timedelta(days=1)
+        app.reminder_title_entry.insert(0, "Routine check")
+        app.reminder_time_entry.delete(0, "end")
+        app.reminder_time_entry.insert(0, tomorrow.strftime("%Y-%m-%d %H:%M"))
+        app.reminder_repeat.set("Every day")
+        app._add_reminder()
+        routine = next(reminder for reminder in store.list_reminders() if reminder.title == "Routine check")
+        self.assertEqual(routine.repeat.pattern, "day")
+        app.reminder_list.selection_set(app._reminder_ids.index(routine.id))
+        app._snooze_reminder()
+        updated = next(reminder for reminder in store.list_reminders() if reminder.id == routine.id)
+        self.assertEqual(updated.repeat, routine.repeat)
+        self.assertGreater(datetime.fromisoformat(updated.remind_at), datetime.now().astimezone())
 
         for index in range(6):
             app._select_tab(index)

@@ -43,3 +43,20 @@ class WorkCommandTests(unittest.TestCase):
         timings = {item.title: datetime.fromisoformat(item.remind_at) - self.now
                    for item in self.store.list_reminders()}
         self.assertEqual(timings, {"Timer finished": timedelta(seconds=5), "call Alex": timedelta(hours=1)})
+
+    def test_recurring_and_snooze_commands_run_locally(self):
+        self.assertIn("Every weekday at 09:00",
+                      run_skill("Remind me to check the log every weekday at nine a.m.", self.store))
+        self.assertIn("Reminder 1", run_skill("Show my reminders tomorrow", self.store))
+        self.assertIn("Snoozed reminder 1", run_skill("Snooze reminder one for 10 minutes", self.store))
+        reminder, = self.store.list_reminders()
+        self.assertEqual(datetime.fromisoformat(reminder.remind_at), self.now + timedelta(minutes=10))
+        self.assertEqual(reminder.repeat.pattern, "weekday")
+        self.assertIn("No open reminder 2", run_skill("Snooze reminder 2 for 10 minutes", self.store))
+        self.assertIn("valid local time", run_skill("Remind me to check it every Monday at 25:00", self.store))
+        self.assertEqual(len(self.store.list_reminders()), 1)
+
+    def test_tomorrows_list_projects_the_next_calendar_occurrence(self):
+        run_skill("Remind me to study every day at 6 PM", self.store)
+        self.assertIn("Mon 07 Dec 18:00", run_skill("Show my reminders today", self.store))
+        self.assertIn("Tue 08 Dec 18:00", run_skill("Show my reminders tomorrow", self.store))
