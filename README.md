@@ -84,22 +84,7 @@ estimates come from email headers. Try `help` in Chat for more commands.
 - **When you connect mail or calendar.** YURI uses read-only access. Mail alerts
   and shipment checks read headers. The Gmail app-password integration reads
   complete messages that match its `.ics` invite search to extract calendar
-  attachments in memory. [Connection details](docs/setup.md#gmail-and-calendar)
-
-## What's missing
-
-| Gap | What it means today |
-| --- | --- |
-| **Windows installer and public releases** | Setup requires Python and a source checkout. There is no downloadable installer, updater, or signed Windows build. |
-| **A project license** | The repository has no license file. The project owner still needs to choose one. |
-| **GitHub test automation** | The Windows suite runs locally. GitHub does not yet run it automatically for each change. |
-| **Backup, restore, and chat export** | Data is in SQLite, with no guided backup or export in the app. |
-| **Document chat and sourced research** | Chat has no document or image attachments. Web search opens your browser. |
-| **Hands-free voice across devices** | Wake recognition depends on the microphone and room. Use the voice tests to check your setup. The app cannot listen while Windows is asleep or after YURI exits. |
-
-For daily use, the largest gaps are **a Windows installer** and **backup and
-restore**. For anyone contributing changes, **a license** and **automatic
-Windows checks** are the first repository gaps to address.
+  attachments in memory. [Connection details](docs/setup.md#gmail-and-calendar
 
 ## Development
 
