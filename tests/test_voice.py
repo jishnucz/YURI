@@ -1,11 +1,15 @@
+from datetime import datetime, timedelta, timezone
 import json
+from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
 from unittest import mock
 import unittest
 
-from yuri.briefing import DailyBriefing
+from yuri.briefing import DailyBriefing, build_daily_briefing
+from yuri.memory.store import MemoryStore
 from yuri.voice.session import VoiceSession
 from yuri.voice.windows_speech import WindowsSpeech, WindowsSpeechError
 
@@ -45,11 +49,11 @@ class FakeStore:
 
     def claim_due_reminders(self, limit: int = 1):
         claimed = self.due[:limit]
-        self.mark_reminders_notified(item.id for item in claimed)
+        self.mark_reminders_notified(claimed)
         return claimed
 
-    def mark_reminders_notified(self, reminder_ids):
-        ids = tuple(reminder_ids)
+    def mark_reminders_notified(self, reminders):
+        ids = tuple(reminder.id for reminder in reminders)
         self.notified.extend(ids)
         self.due = [reminder for reminder in self.due if reminder.id not in ids]
         return len(ids)
@@ -64,6 +68,15 @@ def _completed(args, returncode, stdout, stderr):
 
 
 class WindowsSpeechTests(unittest.TestCase):
+    @mock.patch("yuri.voice.windows_speech._shared_speaker")
+    def test_speech_cancellation_reaches_the_shared_playback_job(self, shared_speaker):
+        stop = Event()
+        speech = WindowsSpeech(powershell="powershell.exe", cancel_event=stop)
+        speech.speak("Preview")
+        stop.set()
+        speech.speak("Cancelled preview")
+        shared_speaker.return_value.speak.assert_called_once_with("Preview", "", 0, stop)
+
     @mock.patch("yuri.voice.windows_speech.subprocess.Popen")
     def test_stop_kills_running_speech_without_raising(self, popen: mock.Mock) -> None:
         speech = WindowsSpeech(powershell="powershell.exe", in_process=False)
@@ -178,7 +191,7 @@ class VoiceSessionTests(unittest.TestCase):
         assistant = FakeAssistant()
         assistant.store.due = [SimpleNamespace(id=7, title="Call Alex")]
         speech = FakeSpeech("Stop listening.")
-        briefing = DailyBriefing("Good morning. Today is Monday.", (7,))
+        briefing = DailyBriefing("Good morning. Today is Monday.", tuple(assistant.store.due))
         session = VoiceSession(
             assistant,
             speech,
@@ -191,6 +204,26 @@ class VoiceSessionTests(unittest.TestCase):
         self.assertEqual(speech.spoken[:1], ["Good morning. Today is Monday."])
         self.assertEqual(assistant.store.notified, [7])
         self.assertEqual(assistant.store.due, [])
+
+    def test_snoozing_during_the_briefing_keeps_the_new_alert_pending(self):
+        with TemporaryDirectory() as directory:
+            store = MemoryStore(Path(directory) / "test.sqlite3")
+            now = datetime(2026, 12, 7, 9, tzinfo=timezone.utc)
+            reminder_id = store.create_reminder("Snoozed during speech", now - timedelta(minutes=1))
+            store.create_reminder("Unchanged", now - timedelta(minutes=3))
+            later = now + timedelta(minutes=10)
+            briefing = build_daily_briefing(store, now)
+            speech = mock.Mock()
+            speech.speak.side_effect = lambda _text: store.snooze_reminder(reminder_id, later)
+            session = VoiceSession(SimpleNamespace(store=store), speech, "Hey Yuri", on_status=lambda _: None,
+                                   startup_briefing=briefing)
+
+            session._speak_startup_briefing()
+
+            self.assertEqual(store.due_reminders(now), [])
+            occurrences = store.claim_due_reminders(later, limit=2)
+            self.assertEqual([item.id for item in occurrences], [reminder_id])
+            self.assertEqual(store.claim_due_reminders(later), [])
 
     def test_wake_word_turn_speaks_response_and_stop_phrase_exits(self) -> None:
         assistant = FakeAssistant()

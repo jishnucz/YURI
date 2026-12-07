@@ -197,6 +197,24 @@ class DesktopSmokeTests(unittest.TestCase):
         self.assertEqual(store.conversation_messages(app.conversation_id), previous_messages)
         self.assertEqual(len(store.list_tasks()), 1)
 
+        playback_started, playback_release = Event(), Event()
+        self.addCleanup(playback_release.set)
+        speaker = Mock()
+
+        def play_preview(_text):
+            playback_started.set()
+            playback_release.wait(4)
+
+        speaker.speak.side_effect = play_preview
+        speaker.stop.side_effect = playback_release.set
+        with patch("yuri.gui.WindowsSpeech", return_value=speaker):
+            app._test_voice()
+            until(playback_started.is_set)
+            app._escape()
+            speaker.stop.assert_called_once()
+            until(lambda: app._speaker_preview_stop is None)
+        self.assertEqual(app.status_label.cget("text"), "Speech stopped.")
+
         tomorrow = datetime.now().astimezone() + timedelta(days=1)
         app.reminder_title_entry.insert(0, "Routine check")
         app.reminder_time_entry.delete(0, "end")

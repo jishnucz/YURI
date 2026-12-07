@@ -282,21 +282,21 @@ class MemoryStore:
                     claimed.append(item)
         return claimed
 
-    def mark_reminders_notified(self, reminder_ids: Iterable[int]) -> int:
-        ids = tuple(reminder_ids)
-        if not ids:
+    def mark_reminders_notified(self, reminders: Iterable[Reminder]) -> int:
+        """Acknowledge one-shot occurrences whose due time is still the one announced."""
+        notified_at = _utc_now()
+        occurrences = [(notified_at, reminder.id, reminder.remind_at) for reminder in reminders]
+        if not occurrences:
             return 0
-        placeholders = ", ".join("?" for _ in ids)
         with self._connection() as connection:
-            cursor = connection.execute(
-                f"""
+            cursor = connection.executemany(
+                """
                 UPDATE reminders SET notified_at = ?
-                WHERE completed_at IS NULL
+                WHERE id = ? AND remind_at = ? AND completed_at IS NULL
                     AND notified_at IS NULL
-                    AND id IN ({placeholders})
                     AND id NOT IN (SELECT reminder_id FROM reminder_schedules)
                 """,
-                (_utc_now(), *ids),
+                occurrences,
             )
             return cursor.rowcount
 

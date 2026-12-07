@@ -66,14 +66,11 @@ def run_checks(settings: Settings, assistant: Assistant) -> list[Check]:
         return "Online" if network.is_online(max_age=0) else "Offline. Local features are available."
 
     def online_ai() -> str:
-        cloud = assistant.cloud_client()
-        if cloud is None:
+        if assistant.cloud_client() is None:
             return "Optional. Configure a chat API in Connections."
         if not network.is_online():
-            return "Configured. The online model can be checked when connected."
-        started = time.perf_counter()
-        reply = "".join(cloud.stream_chat([{"role": "user", "content": "Reply with the word OK."}]))
-        return f"{cloud.model} answered '{reply.strip()[:20]}' in {time.perf_counter() - started:.1f}s"
+            return "Configured. An internet connection is needed to request an online model reply."
+        return "Configured. Send a chat message to check whether the provider can answer."
 
     def mail_calendar() -> str:
         services = load_services()

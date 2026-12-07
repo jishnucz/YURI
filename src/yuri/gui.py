@@ -12,7 +12,7 @@ import sqlite3
 import tkinter as tk
 import weakref
 import webbrowser
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
@@ -162,6 +162,7 @@ class YuriDesktopApp:
         self._wake_enabled = settings.start_listening
         self._announcements: queue.Queue[str] = queue.Queue()
         self._speakers: weakref.WeakSet[Any] = weakref.WeakSet()  # for Stop
+        self._speaker_preview_stop: Event | None = None
         self._ptt_busy = False
         self._ptt_diagnostic: Literal["microphone", "wake"] | None = None
         self._ptt_stop: Event | None = None
@@ -894,6 +895,8 @@ class YuriDesktopApp:
     # --- talking to YURI ---------------------------------------------------------------
 
     def _stop_speaking(self) -> None:
+        if self._speaker_preview_stop is not None:
+            self._speaker_preview_stop.set()
         while True:
             try:
                 _text, turn = self._say.get_nowait()
@@ -1957,6 +1960,8 @@ class YuriDesktopApp:
         )
 
     def _test_voice(self) -> None:
+        if self._speaker_preview_stop is not None:
+            return
         if self._voice_thread and self._voice_thread.is_alive():
             messagebox.showinfo(
                 "Voice test",
@@ -1964,22 +1969,19 @@ class YuriDesktopApp:
                 parent=self.root,
             )
             return
+        stop = Event()
+        self._speaker_preview_stop = stop
         self.status_label.configure(text="Testing speech voice...")
-        Thread(target=self._test_voice_worker, daemon=True).start()
+        Thread(target=self._test_voice_worker, args=(stop,), daemon=True).start()
 
-    def _test_voice_worker(self) -> None:
+    def _test_voice_worker(self, stop: Event) -> None:
+        error = ""
         try:
-            speech = WindowsSpeech(
-                language=self.settings.speech_language,
-                voice=self.settings.speech_voice,
-                rate=self.settings.speech_rate,
-                timeout_seconds=self.settings.speech_timeout_seconds,
-            )
+            speech = self._speech(stop)
             speech.speak("Voice systems online. I am YURI. How may I assist you?")
         except WindowsSpeechError as exc:
-            self._events.put(("voice_error", str(exc)))
-        else:
-            self._events.put(("status", "Voice test completed."))
+            error = str(exc)
+        self._events.put(("speaker_preview_finished", (stop, error)))
 
     def _start_voice_session(self, announce_briefing: bool = True) -> None:
         if not self._wake_enabled or self._ptt_busy or self._ptt_reply is not None or self._voice_thread is not None:
@@ -2016,8 +2018,7 @@ class YuriDesktopApp:
         else:
             extra = "Online services are unavailable. Local commands and saved information are available."
             spoken_extra = " We're offline for now."
-        return DailyBriefing(briefing.text + "\n" + extra, briefing.reminder_ids_to_mark_notified,
-                            briefing.spoken + spoken_extra)
+        return replace(briefing, text=briefing.text + "\n" + extra, spoken=briefing.spoken + spoken_extra)
 
     def _voice_worker(self, stop_event: Event, announce_briefing: bool) -> None:
         speech: Any = None
@@ -2191,6 +2192,12 @@ class YuriDesktopApp:
                     self.status_label.configure(text=f"Voice unavailable · {value}")
                     self.voice_button.configure(text="Start listening")
                     self._set_link("VOICE", False)
+                elif kind == "speaker_preview_finished":
+                    stop, error = value
+                    self._speaker_preview_stop = None
+                    if not stop.is_set():
+                        self.status_label.configure(text=f"Speaker test failed · {error}" if error else
+                                                    "Speaker test completed.")
                 elif kind == "voice_stopped":
                     self._voice_thread = None
                     self._voice_stop_event = None

@@ -27,6 +27,7 @@ Use `.\.venv\Scripts\pythonw.exe -m yuri.gui` to launch without a terminal.
 registers YURI for Windows sign-in. The same CLI accepts `--startup-status`
 and `--remove-startup`. A second launch raises the existing window.
 `--doctor` or **Connections → Run diagnostics** checks the local setup.
+It reports whether cloud chat is configured without sending a model request.
 Desktop logs are under `%LOCALAPPDATA%\Yuri\yuri.log`.
 
 ## Chat and daily work
@@ -65,6 +66,8 @@ Try these by voice or in Chat:
 The Tasks tab also offers repeat and snooze controls. Completing a repeating
 reminder stops its future alerts. When YURI reopens after a missed occurrence,
 it gives one alert per due reminder and moves the next repeat forward.
+You can also snooze a reminder while a terminal voice session reads its
+startup briefing. The reminder stays pending at the new time.
 
 `daily briefing`, `status report`, `next meeting` and `help` also work.
 The assistant has built-in commands for
@@ -99,7 +102,8 @@ Under **Connections → Voice**, **Test microphone** displays the words it
 recognized. **Test wake phrase** shows whether the configured wake phrase
 matched and, with Whisper, the command it heard in the same breath. Both tests
 keep commands out of chat and take no actions. **Test speaker** plays a
-sample, and **Run diagnostics** checks the recognizer with a synthetic audio
+sample that you can interrupt with **Stop speech** or Esc. **Run diagnostics**
+checks the recognizer with a synthetic audio
 fixture. Whisper uses the input device's native rate and
 resamples the utterance locally. Run `python -m sounddevice` to list devices
 and set `YURI_MIC_DEVICE` to a device number or name to override the default.
@@ -236,6 +240,9 @@ Tests cover local persistence, built-in and voice flows, Gmail and Calendar
 read paths, Hermes project permissions and cancellation, and image API
 responses and local gallery saves. A live OpenAI request requires your own API
 project and uses its quota.
+
+See the [baseline and retest report](docs/verification.md) for the focused
+reproductions, comparison sources and manual Windows checks.
 
 ## Open-source design references
 

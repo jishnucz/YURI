@@ -155,7 +155,9 @@ class _SapiSpeaker:
     """
 
     def __init__(self) -> None:
-        self._jobs: queue.Queue[tuple[str, str, int, threading.Event, list[BaseException]]] = queue.Queue()
+        self._jobs: queue.Queue[
+            tuple[str, str, int, threading.Event | None, threading.Event, list[BaseException]]
+        ] = queue.Queue()
         self._stop = threading.Event()
         self._ready = threading.Event()
         self._error: BaseException | None = None
@@ -164,11 +166,11 @@ class _SapiSpeaker:
         if self._error is not None:
             raise WindowsSpeechError(f"Windows voice unavailable: {self._error}")
 
-    def speak(self, text: str, voice: str, rate: int) -> None:
+    def speak(self, text: str, voice: str, rate: int, cancel: threading.Event | None) -> None:
         self._stop.clear()
         done = threading.Event()
         errors: list[BaseException] = []
-        self._jobs.put((text, voice, rate, done, errors))
+        self._jobs.put((text, voice, rate, cancel, done, errors))
         done.wait()
         if errors:
             raise WindowsSpeechError(f"Windows voice failed: {errors[0]}")
@@ -194,12 +196,14 @@ class _SapiSpeaker:
         output = None
         while True:
             try:
-                text, voice, rate, done, errors = self._jobs.get(timeout=30)
+                text, voice, rate, cancel, done, errors = self._jobs.get(timeout=30)
             except queue.Empty:
                 # An open audio stream keeps Windows awake, so release it when idle.
                 output = _close(output)
                 continue
             try:
+                if cancel is not None and cancel.is_set():
+                    continue
                 if voice:
                     for index in range(voices.Count):
                         if voice.casefold() in voices.Item(index).GetDescription().casefold():
@@ -216,7 +220,7 @@ class _SapiSpeaker:
                 if output is None:
                     output = _open_output()
                 for start in range(0, len(audio), 1024):
-                    if self._stop.is_set():
+                    if self._stop.is_set() or (cancel is not None and cancel.is_set()):
                         break
                     output.write(audio[start:start + 1024])
             except Exception as exc:  # COM / PortAudio errors come in several types
@@ -345,11 +349,11 @@ class WindowsSpeech:
         return text.strip() if isinstance(text, str) and text.strip() else None
 
     def speak(self, text: str) -> None:
-        if not text.strip():
+        if not text.strip() or (self.cancel_event is not None and self.cancel_event.is_set()):
             return
         speaker = _shared_speaker() if self.in_process else None
         if speaker is not None:
-            speaker.speak(text, self.voice, self.rate)
+            speaker.speak(text, self.voice, self.rate, self.cancel_event)
             return
         self._run(
             {

@@ -94,12 +94,10 @@ class MemoryStoreTests(unittest.TestCase):
             due_id = store.create_reminder("Call Alex", now - timedelta(minutes=1))
             store.create_reminder("Tomorrow", now + timedelta(days=1))
 
-            self.assertEqual(
-                [reminder.id for reminder in store.due_reminders(now)],
-                [due_id],
-            )
-            self.assertEqual(store.mark_reminders_notified([due_id]), 1)
-            self.assertEqual(store.mark_reminders_notified([due_id]), 0)
+            due = store.due_reminders(now)
+            self.assertEqual([reminder.id for reminder in due], [due_id])
+            self.assertEqual(store.mark_reminders_notified(due), 1)
+            self.assertEqual(store.mark_reminders_notified(due), 0)
             self.assertEqual(store.due_reminders(now), [])
 
     def test_reminder_requires_timezone_aware_time(self) -> None:

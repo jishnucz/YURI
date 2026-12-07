@@ -13,7 +13,7 @@ from yuri.memory.store import MemoryStore, Reminder
 @dataclass(frozen=True)
 class DailyBriefing:
     text: str
-    reminder_ids_to_mark_notified: tuple[int, ...]
+    due_reminders: tuple[Reminder, ...]
     spoken: str = ""  # short version read aloud; empty means read `text`
 
 
@@ -115,8 +115,8 @@ def build_daily_briefing(
                 if count:
                     spoken_counts.append(f"{count} {noun}{'s' if count != 1 else ''}")
 
-    due_reminder_ids = tuple(
-        reminder.id
+    due_reminders = tuple(
+        reminder
         for reminder in store.due_reminders(local_now, limit=1000)
         if reminder.repeat is None
     )
@@ -125,7 +125,7 @@ def build_daily_briefing(
         spoken = f"{lines[0]} You have {summary}{spoken_counts[-1]}. The details are on screen."
     else:
         spoken = f"{lines[0]} Nothing needs your attention right now."
-    return DailyBriefing("\n".join(lines), due_reminder_ids, spoken)
+    return DailyBriefing("\n".join(lines), due_reminders, spoken)
 
 
 def _google_briefing_lines(updates: GoogleDailyUpdates) -> list[str]:

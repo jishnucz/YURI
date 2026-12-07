@@ -128,7 +128,7 @@ class VoiceSession:
         # The full briefing is on screen; only a short summary is read aloud.
         self.speech.speak(self.startup_briefing.spoken or self.startup_briefing.text)
         if self.handle_reminders:
-            self.assistant.store.mark_reminders_notified(self.startup_briefing.reminder_ids_to_mark_notified)
+            self.assistant.store.mark_reminders_notified(self.startup_briefing.due_reminders)
 
     def _announce_due_reminder(self) -> None:
         while not self.announcements.empty():

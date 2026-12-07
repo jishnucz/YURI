@@ -39,7 +39,7 @@ class DailyBriefingTests(unittest.TestCase):
             self.assertNotIn("Pay rent.", briefing.text)
             self.assertIn("Email and Calendar are not connected yet.", briefing.text)
             self.assertEqual(
-                briefing.reminder_ids_to_mark_notified,
+                tuple(reminder.id for reminder in briefing.due_reminders),
                 (overdue_reminder, due_reminder),
             )
 
